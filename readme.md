@@ -48,7 +48,7 @@ deactivate
 ---
 
 ## Prerequisites
-- **Python:** 3.12 to 3.15. The pinned builds are not published for older releases, and `python3 --version` on a current Mac is 3.15.
+- **Python:** 3.12 to 3.15. Check with `python3 --version` or `py -V`. The pinned builds are not published for older releases.
 - **Internet access:** the script reads public FPL endpoints for players/prices/fixtures.
 - **Disk space:** a few MB for caches and outputs.
 

@@ -162,7 +162,7 @@ def test_separate_model_files_and_retrain_triggers(tmp_path):
 
     v3_path = tmp_path / v3.EnsemblePredictor.MODEL_FILENAME
     v3_path.write_bytes((tmp_path / v2.EnsemblePredictor.MODEL_FILENAME).read_bytes())
-    assert v3.EnsemblePredictor().load_models(tmp_path) is False
+    assert v3.EnsemblePredictor(gameweeks=18).load_models(tmp_path) is False
 
     (tmp_path / v2.EnsemblePredictor.MODEL_FILENAME).write_bytes(b"not a pickle")
     assert v2.EnsemblePredictor().load_models(tmp_path) is False
@@ -340,6 +340,7 @@ def test_fallback_weighed_by_expected_minutes():
     )
     by_id = projected.set_index("player_id")
     assert by_id.loc[1, "proj_per_match"] == 0.0
+    assert by_id.loc[2, "proj_per_match"] == pytest.approx(5.0 * 900 / (90 * gameweeks))
     assert by_id.loc[3, "proj_per_match"] == pytest.approx(9.0 / gameweeks)
     assert by_id.loc[3, "proj_per_match"] < 1.0
     assert by_id.loc[4, "proj_per_match"] == pytest.approx(8.0)
@@ -395,6 +396,23 @@ def test_saved_model_predicts_without_fallback(tmp_path, monkeypatch, capsys):
         assert "ML prediction failed" not in loaded
         assert "Models loaded" in loaded
         assert float(again["proj_horizon"].max()) < 120
+
+
+def test_finished_gameweeks_counts_the_listed_season():
+    import fpl_optimizer as v1
+    import fpl_optimizer_v2 as v2
+    import fpl_optimizer_v3 as v3
+
+    mid_season = {"events": [{"finished": i < 18} for i in range(38)]}
+    pre_season = {"events": [{"finished": False} for _ in range(38)]}
+    for module in (v1, v2, v3):
+        assert module.finished_gameweeks(mid_season) == 18
+        assert module.finished_gameweeks(pre_season) == 38
+        assert module.finished_gameweeks({"events": []}) == 1
+    totals = pd.DataFrame({"total_points": [344]})
+    weekly = float(v2.weekly_points(totals, v2.finished_gameweeks(pre_season))[0])
+    assert weekly == pytest.approx(344 / 38)
+    assert weekly < 20
 
 
 def test_pinned_pulp_has_variable_dicts():

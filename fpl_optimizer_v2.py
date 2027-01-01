@@ -281,10 +281,12 @@ def library_versions() -> Dict[str, str]:
 
 
 def finished_gameweeks(bootstrap: dict) -> int:
-    """Gameweeks already played. One is the minimum so a weekly rate never divides by zero."""
+    """Gameweeks the season totals cover. Before any finishes, that is the listed season."""
     events = bootstrap.get("events") or []
     finished = sum(1 for event in events if event.get("finished"))
-    return max(finished, 1)
+    if finished:
+        return finished
+    return max(len(events), 1)
 
 
 def weekly_points(players_df: pd.DataFrame, gameweeks: int) -> np.ndarray:
