@@ -274,25 +274,23 @@ class AdvancedFeatureEngineer:
 # =============================================================================
 
 def library_versions() -> Dict[str, str]:
-    """Versions a saved model was built with. A mismatch means the file will not open."""
+    """scikit-learn and XGBoost versions recorded with a saved model."""
     import sklearn
     import xgboost
     return {"scikit-learn": sklearn.__version__, "xgboost": xgboost.__version__}
 
 
-def weekly_points(players_df: pd.DataFrame) -> np.ndarray:
-    """Points per game, not the season total.
+def finished_gameweeks(bootstrap: dict) -> int:
+    """Gameweeks already played. One is the minimum so a weekly rate never divides by zero."""
+    events = bootstrap.get("events") or []
+    finished = sum(1 for event in events if event.get("finished"))
+    return max(finished, 1)
 
-    Training on total_points and then multiplying by the horizon counted the
-    season twice, so one player was projected at hundreds of points.
-    """
-    if "points_per_game" in players_df.columns:
-        ppg = pd.to_numeric(players_df["points_per_game"], errors="coerce")
-    else:
-        ppg = pd.Series(np.nan, index=players_df.index)
+
+def weekly_points(players_df: pd.DataFrame, gameweeks: int) -> np.ndarray:
+    """Points per finished gameweek."""
     total = pd.to_numeric(players_df.get("total_points", 0), errors="coerce").fillna(0.0)
-    games = pd.to_numeric(players_df.get("games_played", 1), errors="coerce").fillna(1.0).clip(lower=1.0)
-    return ppg.where(ppg.notna(), total / games).fillna(0.0).to_numpy(dtype=float)
+    return (total / max(int(gameweeks), 1)).to_numpy(dtype=float)
 
 
 class EnsemblePredictor:
@@ -308,8 +306,9 @@ class EnsemblePredictor:
         'differential_score', 'cost_m', 'selected_by_percent',
     ]
 
-    def __init__(self, horizon: int = 6):
+    def __init__(self, horizon: int = 6, gameweeks: Optional[int] = None):
         self.horizon = horizon
+        self.finished_gameweeks = None if gameweeks is None else max(int(gameweeks), 1)
         self.models = {}
         self.scaler = StandardScaler()
         self.feature_columns = []
@@ -320,7 +319,9 @@ class EnsemblePredictor:
         """Prepare features and targets for model training."""
         
         X = self._matrix(players_df, fit=True)
-        y = weekly_points(players_df)
+        if not self.finished_gameweeks:
+            raise ValueError("finished gameweeks are required")
+        y = weekly_points(players_df, self.finished_gameweeks)
         return X, y
 
     def _matrix(self, players_df: pd.DataFrame, fit: bool) -> np.ndarray:
@@ -446,6 +447,7 @@ class EnsemblePredictor:
             'feature_columns': list(self.feature_columns),
             'feature_importance': self.feature_importance,
             'library_versions': library_versions(),
+            'finished_gameweeks': self.finished_gameweeks,
         }
         
         with open(path / self.MODEL_FILENAME, 'wb') as f:
@@ -454,12 +456,7 @@ class EnsemblePredictor:
         print(f"Models saved to {path}")
     
     def load_models(self, path: Path):
-        """Load this version's model, or refuse it so the caller retrains.
-
-        A shared file, a different input list, another library release, or a
-        file that will not open must not be used: version 3 used to send 24
-        inputs to version 2's 20-input file and then fall back to points per game.
-        """
+        """Load this version's model. Refuse a different input list, library release, gameweek count, or a file that will not open."""
         model_file = path / self.MODEL_FILENAME
         if not model_file.exists():
             return False
@@ -475,6 +472,9 @@ class EnsemblePredictor:
             return False
         if model_data.get('library_versions') != library_versions():
             print("Saved model library versions differ; retraining.")
+            return False
+        if model_data.get('finished_gameweeks') != self.finished_gameweeks:
+            print("Saved model gameweek count differs; retraining.")
             return False
         self.models = model_data['models']
         self.scaler = model_data['scaler']
@@ -703,21 +703,17 @@ def prepare_players_enhanced(bootstrap: dict, team_strength: Dict) -> pd.DataFra
 
 def run_ml_prediction(players_df: pd.DataFrame, 
                      feature_engineer: AdvancedFeatureEngineer,
-                     horizon: int = 6) -> pd.DataFrame:
+                     horizon: int = 6,
+                     *,
+                     gameweeks: int) -> pd.DataFrame:
     """Run ML ensemble prediction pipeline."""
     
     # Engineer features
     print("Engineering features...")
     players_enhanced = feature_engineer.engineer_features(players_df)
     
-    # Ensure we have minimum required columns
-    if 'points_per_game' not in players_enhanced.columns:
-        players_enhanced['points_per_game'] = pd.to_numeric(
-            players_enhanced.get('total_points', 0), errors='coerce'
-        ).fillna(0) / np.maximum(players_enhanced.get('games_played', 1), 1)
-    
     # Initialize predictor
-    predictor = EnsemblePredictor(horizon=horizon)
+    predictor = EnsemblePredictor(horizon=horizon, gameweeks=gameweeks)
     
     # Try to load existing models
     if not predictor.load_models(MODEL_DIR):
@@ -746,10 +742,10 @@ def run_ml_prediction(players_df: pd.DataFrame,
             raise ValueError("no model inputs")
     except Exception as e:
         print(f"Warning: ML prediction failed ({e}), using fallback")
-        ppg = pd.to_numeric(players_enhanced.get('points_per_game', 0), errors='coerce').fillna(0)
-        players_enhanced['proj_horizon'] = ppg * horizon
-        players_enhanced['proj_std'] = ppg * 0.3
-        players_enhanced['proj_per_match'] = ppg
+        weekly = weekly_points(players_enhanced, gameweeks)
+        players_enhanced['proj_horizon'] = weekly * horizon
+        players_enhanced['proj_std'] = weekly * 0.3
+        players_enhanced['proj_per_match'] = weekly
     
     # Ensure no NaN values in projections
     players_enhanced['proj_horizon'] = players_enhanced['proj_horizon'].fillna(0)
@@ -893,7 +889,9 @@ def main():
     feature_engineer = AdvancedFeatureEngineer(bootstrap, fixtures, team_strength)
     
     # ML predictions
-    players_enhanced = run_ml_prediction(players_df, feature_engineer, args.horizon)
+    players_enhanced = run_ml_prediction(
+        players_df, feature_engineer, args.horizon, gameweeks=finished_gameweeks(bootstrap)
+    )
     
     # Risk-aware optimization
     print(f"\nOptimizing squad with risk factor {args.risk_factor}...")

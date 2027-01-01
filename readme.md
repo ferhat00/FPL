@@ -48,7 +48,7 @@ deactivate
 ---
 
 ## Prerequisites
-- **Python:** 3.9 or newer recommended (check with `python3 --version` or `py -V`).
+- **Python:** 3.12 to 3.15. The pinned builds are not published for older releases, and `python3 --version` on a current Mac is 3.15.
 - **Internet access:** the script reads public FPL endpoints for players/prices/fixtures.
 - **Disk space:** a few MB for caches and outputs.
 
@@ -91,7 +91,7 @@ python fpl_optimizer.py --horizon 6 --budget 100.0 --threads 8
   ```
 - **PuLP not found / solver errors:** install from `requirements.txt` (`pulp==2.9.0`). PuLP 4.4 removed `LpVariable.dicts`, which the squad solver calls. The bundled CBC solver should run out of the box.
 - **XGBoost will not import:** use `xgboost==3.5.0` from `requirements.txt`. Release 2.1.3 looks for a separate OpenMP library and does not start on a Mac without one.
-- **The notebook will not import LightGBM on macOS:** that wheel expects Homebrew's OpenMP runtime (`brew install libomp`), then install from `requirements.txt`. The squad scripts do not need it.
+- **Phase 2 of the notebook will not import LightGBM on macOS:** that wheel expects Homebrew's OpenMP runtime (`brew install libomp`). The transfer advice does not import LightGBM, so it runs without that step.
 - **SSL/cert errors on macOS:**
   ```bash
   /Applications/Python\ 3*/Install\ Certificates.command

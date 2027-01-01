@@ -228,45 +228,22 @@ def estimate_availability(status: str, chance_next: Optional[float]) -> float:
     return 0.2
 
 
-def expected_minutes_fraction(row: pd.Series) -> float:
-    """Share of a match the player is expected to play, in [0, 1].
+def finished_gameweeks(bootstrap: dict) -> int:
+    """Gameweeks already played. One is the minimum so a share never divides by zero."""
+    events = bootstrap.get("events") or []
+    finished = sum(1 for event in events if event.get("finished"))
+    return max(finished, 1)
 
-    Points per 90 treats a cameo like a starter. The ep_next fallback is weighed
-    by minutes per appearance so a player who does not play projects 0. Without
-    an appearance count the weight is 0: assuming a full match is the bug.
-    """
-    minutes = row.get("minutes", 0) or 0
-    try:
-        minutes = float(minutes)
-    except (TypeError, ValueError):
-        return 0.0
-    if not minutes or minutes <= 0 or math.isnan(minutes):
-        return 0.0
 
-    appearances = None
-    points = row.get("total_points", 0) or 0
+def expected_minutes_fraction(row: pd.Series, gameweeks: int) -> float:
+    """Share of the finished gameweeks the player was on the pitch, in [0, 1]."""
     try:
-        points = float(points)
+        minutes = float(row.get("minutes", 0) or 0)
     except (TypeError, ValueError):
-        points = 0.0
-    ppg = row.get("points_per_game")
-    try:
-        ppg_f = float(ppg) if ppg is not None else 0.0
-    except (TypeError, ValueError):
-        ppg_f = 0.0
-    if ppg_f > 0 and points > 0 and not math.isnan(ppg_f):
-        appearances = points / ppg_f
-    else:
-        starts = row.get("starts")
-        try:
-            starts_f = float(starts) if starts is not None else 0.0
-        except (TypeError, ValueError):
-            starts_f = 0.0
-        if starts_f > 0 and not math.isnan(starts_f):
-            appearances = starts_f
-    if not appearances or appearances <= 0:
         return 0.0
-    return max(0.0, min(1.0, minutes / (appearances * 90.0)))
+    if minutes <= 0 or math.isnan(minutes):
+        return 0.0
+    return max(0.0, min(1.0, minutes / (90.0 * max(int(gameweeks), 1))))
 
 
 def last_season_pp90(summary_json: dict) -> Optional[float]:
@@ -304,6 +281,8 @@ def project_points(
     horizon: int = 6,
     use_summaries: bool = True,
     threads: int = 8,
+    *,
+    gameweeks: int,
 ) -> pd.DataFrame:
     """
     Compute projected points over the next `horizon` GWs and per-match projections.
@@ -375,7 +354,7 @@ def project_points(
             p90 = base_pos * (1.0 + 0.02 * (float(ict) / 100.0))
             src = "ict_fallback"
 
-        per_match = float(p90) * r["avail"] * r["fixture_factor"] * expected_minutes_fraction(r)
+        per_match = float(p90) * r["avail"] * r["fixture_factor"] * expected_minutes_fraction(r, gameweeks)
         return per_match, src
 
     vals = p.apply(per_match_row, axis=1, result_type="expand")
@@ -568,6 +547,7 @@ def main():
         horizon=args.horizon,
         use_summaries=(not args.no_summaries),
         threads=args.threads,
+        gameweeks=finished_gameweeks(bootstrap),
     )
 
     # Filter obvious non-options: zero-cost (shouldn't exist), totally unavailable, etc.

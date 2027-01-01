@@ -150,13 +150,15 @@ def test_separate_model_files_and_retrain_triggers(tmp_path):
         v2.EnsemblePredictor.MODEL_FILENAME,
         v3.EnsemblePredictor.MODEL_FILENAME,
     }
-    saved = v2.EnsemblePredictor()
+    saved = v2.EnsemblePredictor(gameweeks=18)
     saved.feature_columns = list(saved.FEATURE_COLUMNS)
     saved.models = {"xgboost": "stub"}
     saved.save_models(tmp_path)
     assert (tmp_path / v2.EnsemblePredictor.MODEL_FILENAME).exists()
     assert not (tmp_path / "ensemble_models.pkl").exists()
     assert not (tmp_path / v3.EnsemblePredictor.MODEL_FILENAME).exists()
+    assert v2.EnsemblePredictor(gameweeks=18).load_models(tmp_path) is True
+    assert v2.EnsemblePredictor(gameweeks=17).load_models(tmp_path) is False
 
     v3_path = tmp_path / v3.EnsemblePredictor.MODEL_FILENAME
     v3_path.write_bytes((tmp_path / v2.EnsemblePredictor.MODEL_FILENAME).read_bytes())
@@ -177,7 +179,11 @@ def test_separate_model_files_and_retrain_triggers(tmp_path):
 
 
 def _projection_frame(module):
-    prepared, _ = _availability(module, [_element(7, 100, points=157, ppg=6.2, minutes=1800, cost=55)])
+    return _projection_frame_player(module, 7, points=157, ppg=6.2, minutes=1800, cost=55)
+
+
+def _projection_frame_player(module, player_id, **element):
+    prepared, _ = _availability(module, [_element(player_id, 100, **element)])
     return prepared
 
 
@@ -207,12 +213,18 @@ def test_projects_weekly_points(monkeypatch):
         frame = _projection_frame(module)
         engineer = module.AdvancedFeatureEngineer(_bootstrap([_element(7, 100)]), pd.DataFrame(), {})
         featured = engineer.engineer_features(frame)
-        _, labels = module.EnsemblePredictor().prepare_training_data(featured)
-        assert float(labels[0]) == 6.2
+        gameweeks = 18
+        cameo = module.AdvancedFeatureEngineer(_bootstrap([_element(8, 100, points=10, ppg=10.0, minutes=90)]), pd.DataFrame(), {})
+        cameo_frame = cameo.engineer_features(_projection_frame_player(module, 8, points=10, ppg=10.0, minutes=90))
+        _, cameo_labels = module.EnsemblePredictor(gameweeks=gameweeks).prepare_training_data(cameo_frame)
+        assert float(cameo_labels[0]) == pytest.approx(10 / gameweeks)
+        assert float(cameo_labels[0]) != 10.0
+        _, labels = module.EnsemblePredictor(gameweeks=gameweeks).prepare_training_data(featured)
+        assert float(labels[0]) == pytest.approx(157 / gameweeks)
         monkeypatch.setattr(module.EnsemblePredictor, "load_models", fake_load)
         monkeypatch.setattr(module.EnsemblePredictor, "transform_features", fake_transform)
         monkeypatch.setattr(module.EnsemblePredictor, "predict", fake_predict)
-        projected = module.run_ml_prediction(frame, engineer, horizon=horizon)
+        projected = module.run_ml_prediction(frame, engineer, horizon=horizon, gameweeks=gameweeks)
         assert float(projected["proj_horizon"].iloc[0]) == weekly_prediction * horizon
         assert float(projected["proj_per_match"].iloc[0]) == weekly_prediction
 
@@ -246,6 +258,27 @@ def test_formation_minima_are_enforced():
     assert counts["MID"] >= 2
     assert counts["FWD"] >= 1
     assert counts["DEF"] + counts["MID"] + counts["FWD"] == 10
+
+
+def test_forward_minimum_is_enforced():
+    import fpl_optimizer as v1
+
+    specs = (
+        [("GKP", 1.0) for _ in range(2)]
+        + [("DEF", 20.0) for _ in range(5)]
+        + [("MID", 20.0) for _ in range(5)]
+        + [("FWD", 0.1) for _ in range(3)]
+    )
+    rows = [{
+        "player_id": pid,
+        "cost_m": 4.0,
+        "team_id": (pid % 6) + 1,
+        "pos": pos,
+        "proj_horizon": points,
+    } for pid, (pos, points) in enumerate(specs, start=1)]
+    solution = v1.solve_optimal_squad(pd.DataFrame(rows), budget_m=100.0)
+    forwards = sum(rows[pid - 1]["pos"] == "FWD" for pid in solution["starters"])
+    assert forwards == 1
 
 
 def test_fallback_weighed_by_expected_minutes():
@@ -301,12 +334,67 @@ def test_fallback_weighed_by_expected_minutes():
             "ict_index": 0.0,
         },
     ])
-    projected = v1.project_points(players, {1: [3, 3, 3, 3, 3, 3]}, horizon=6, use_summaries=False)
+    gameweeks = 18
+    projected = v1.project_points(
+        players, {1: [3, 3, 3, 3, 3, 3]}, horizon=6, use_summaries=False, gameweeks=gameweeks,
+    )
     by_id = projected.set_index("player_id")
     assert by_id.loc[1, "proj_per_match"] == 0.0
-    assert by_id.loc[2, "proj_per_match"] == pytest.approx(5.0)
-    assert by_id.loc[3, "proj_per_match"] == pytest.approx(1.0)
+    assert by_id.loc[3, "proj_per_match"] == pytest.approx(9.0 / gameweeks)
+    assert by_id.loc[3, "proj_per_match"] < 1.0
     assert by_id.loc[4, "proj_per_match"] == pytest.approx(8.0)
+
+
+def test_saved_model_predicts_without_fallback(tmp_path, monkeypatch, capsys):
+    import fpl_optimizer_v2 as v2
+    import fpl_optimizer_v3 as v3
+
+    elements = []
+    for i in range(1, 37):
+        row = _element(i, 100, points=20 + i, ppg=2.0, minutes=900, cost=50)
+        row["element_type"] = (i % 4) + 1
+        row["team"] = (i % 6) + 1
+        elements.append(row)
+    teams = [{
+        "id": tid,
+        "name": f"T{tid}",
+        "short_name": f"T{tid}",
+        "strength_attack_home": 1100,
+        "strength_attack_away": 1100,
+        "strength_defence_home": 1100,
+        "strength_defence_away": 1100,
+        "strength_overall_home": 1100,
+        "strength_overall_away": 1100,
+    } for tid in range(1, 7)]
+    positions = [
+        {"id": 1, "singular_name_short": "GKP"},
+        {"id": 2, "singular_name_short": "DEF"},
+        {"id": 3, "singular_name_short": "MID"},
+        {"id": 4, "singular_name_short": "FWD"},
+    ]
+    bootstrap = {
+        "elements": elements,
+        "teams": teams,
+        "element_types": positions,
+        "events": [{"finished": True}] * 18,
+    }
+    for module in (v2, v3):
+        model_dir = tmp_path / module.__name__
+        model_dir.mkdir()
+        monkeypatch.setattr(module, "MODEL_DIR", model_dir)
+        strength = module.calculate_team_strength(bootstrap)
+        frame = module.prepare_players_enhanced(bootstrap, strength)
+        engineer = module.AdvancedFeatureEngineer(bootstrap, pd.DataFrame(), strength)
+        module.run_ml_prediction(frame, engineer, horizon=6, gameweeks=18)
+        trained = capsys.readouterr().out
+        assert "ML prediction failed" not in trained
+        assert "Models saved" in trained
+        assert module.EnsemblePredictor(gameweeks=18).load_models(model_dir) is True
+        again = module.run_ml_prediction(frame, engineer, horizon=6, gameweeks=18)
+        loaded = capsys.readouterr().out
+        assert "ML prediction failed" not in loaded
+        assert "Models loaded" in loaded
+        assert float(again["proj_horizon"].max()) < 120
 
 
 def test_pinned_pulp_has_variable_dicts():

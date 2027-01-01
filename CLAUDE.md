@@ -49,7 +49,8 @@ This repository contains a Fantasy Premier League (FPL) squad optimizer that has
 ├── fpl_sklearn_simple             # Simple sklearn implementation (JSON)
 │
 ├── models/
-│   └── ensemble_models.pkl        # Trained ML models (3.1MB)
+│   ├── ensemble_models_v2.pkl     # Version 2 model
+│   └── ensemble_models_v3.pkl     # Version 3 model
 │
 ├── output/                        # Generated squad recommendations
 │   ├── optimal_squad_*.csv        # v1 output
@@ -177,7 +178,7 @@ predicted_points = ml_prediction * final_multiplier
 
 | Technology | Purpose | Version Notes |
 |------------|---------|---------------|
-| **Python** | Language | 3.9+ recommended |
+| **Python** | Language | 3.12 to 3.15 |
 | **pandas** | Data manipulation | Required all versions |
 | **numpy** | Numerical operations | Required all versions |
 | **requests** | HTTP API calls | Required all versions |
@@ -400,7 +401,8 @@ cache/element_summary_{player_id}.json
 
 **Model Files**:
 ```
-models/ensemble_models.pkl
+models/ensemble_models_v2.pkl
+models/ensemble_models_v3.pkl
 ```
 
 ### Directory Structure
@@ -624,7 +626,7 @@ VotingRegressor([
 1. Filter players with `minutes > 0`
 2. Engineer 24 features
 3. Standardize with `StandardScaler`
-4. Use `total_points` as target variable
+4. Use points per finished gameweek (`total_points / finished gameweeks`) as the target
 
 **Cross-Validation**:
 ```python
@@ -645,10 +647,10 @@ pickle.dump({
     'scaler': scaler,
     'feature_columns': feature_cols,
     'feature_importance': importance_dict
-}, open('models/ensemble_models.pkl', 'wb'))
+}, open('models/ensemble_models_v3.pkl', 'wb'))
 
 # Load
-model_data = pickle.load(open('models/ensemble_models.pkl', 'rb'))
+model_data = pickle.load(open('models/ensemble_models_v3.pkl', 'rb'))
 ```
 
 ### Premium Player Database (v3)
@@ -790,7 +792,7 @@ cat output/ml_optimal_squad_*.txt | tail -n 1
 **Steps**:
 1. Calculate new feature in `engineer_features()` method
 2. Add to feature list
-3. Retrain model (delete `models/ensemble_models.pkl` to force retrain)
+3. Retrain model (delete `models/ensemble_models_v3.pkl` to force a retrain; version 2 uses `ensemble_models_v2.pkl`)
 4. Test with `--horizon 3` first
 
 **Example**:
@@ -890,7 +892,7 @@ prob += pulp.lpSum(transfers_out) <= max_transfers
 
 ```python
 # Load model
-model_data = pickle.load(open('models/ensemble_models.pkl', 'rb'))
+model_data = pickle.load(open('models/ensemble_models_v3.pkl', 'rb'))
 importance = model_data['feature_importance']
 
 # Print sorted importance
@@ -944,7 +946,7 @@ diff v2_output.txt v3_output.txt
 ### 2026-01-23 (Current State)
 - **Latest commit**: 351fdd8 "Update fpl-lightgbm.ipynb"
 - **Recent changes**: Advanced feature engineering, notebook development
-- **Models**: ensemble_models.pkl (3.1MB, trained Aug 2025)
+- **Models**: `ensemble_models_v2.pkl` and `ensemble_models_v3.pkl`
 - **Active branch**: `claude/claude-md-mkqzhc70hwixoo4d-KU3zy`
 
 ### Version History
@@ -987,7 +989,7 @@ For questions or contributions, refer to the README.md for setup instructions an
 Forecasting football (soccer) tournaments using data science.
 
 ## Tech Stack
-- Python 3.11+
+- Python 3.12 to 3.15
 - xgboost, lightgbm for data science
 - kaggle or public datasets for data
 - Streamlit + Plotly for dashboard
