@@ -317,13 +317,7 @@ source .venv/bin/activate  # macOS/Linux
 
 # Install dependencies
 pip install -U pip
-pip install -U pandas numpy requests pulp tqdm
-
-# For ML versions (v2/v3)
-pip install -U scikit-learn xgboost joblib
-
-# For Jupyter notebook
-pip install -U jupyter matplotlib seaborn lightgbm
+pip install -r requirements.txt
 ```
 
 ### Running the Optimizers

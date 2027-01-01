@@ -22,8 +22,8 @@ Based on academic research showing 34%+ ROI using ML-enhanced optimization
 
 Usage:
 ------
-    pip install -U pandas numpy requests pulp xgboost scikit-learn tqdm joblib
-    python fpl_optimizer_enhanced.py --horizon 6 --budget 100.0 --risk-factor 0.3
+    pip install -r requirements.txt
+    python fpl_optimizer_v2.py --horizon 6 --budget 100.0 --risk-factor 0.3
 """
 
 from __future__ import annotations
@@ -181,11 +181,16 @@ class AdvancedFeatureEngineer:
         # Ensure numeric types for all required columns
         numeric_cols = ['minutes', 'total_points', 'points_per_game', 'form', 
                        'influence', 'creativity', 'threat', 'ict_index',
-                       'selected_by_percent', 'cost_m', 'chance_of_playing_next_round']
+                       'selected_by_percent', 'cost_m']
         
         for col in numeric_cols:
             if col in df.columns:
                 df[col] = pd.to_numeric(df[col], errors='coerce').fillna(0)
+        # A blank chance is "no injury news", not a 0% chance of playing.
+        if 'chance_of_playing_next_round' in df.columns:
+            df['chance_of_playing_next_round'] = pd.to_numeric(
+                df['chance_of_playing_next_round'], errors='coerce'
+            )
         
         # Basic per-90 stats
         df['minutes_per_game'] = df['minutes'] / np.maximum(df['games_played'], 1)
@@ -268,9 +273,41 @@ class AdvancedFeatureEngineer:
 # Machine Learning Models
 # =============================================================================
 
+def library_versions() -> Dict[str, str]:
+    """Versions a saved model was built with. A mismatch means the file will not open."""
+    import sklearn
+    import xgboost
+    return {"scikit-learn": sklearn.__version__, "xgboost": xgboost.__version__}
+
+
+def weekly_points(players_df: pd.DataFrame) -> np.ndarray:
+    """Points per game, not the season total.
+
+    Training on total_points and then multiplying by the horizon counted the
+    season twice, so one player was projected at hundreds of points.
+    """
+    if "points_per_game" in players_df.columns:
+        ppg = pd.to_numeric(players_df["points_per_game"], errors="coerce")
+    else:
+        ppg = pd.Series(np.nan, index=players_df.index)
+    total = pd.to_numeric(players_df.get("total_points", 0), errors="coerce").fillna(0.0)
+    games = pd.to_numeric(players_df.get("games_played", 1), errors="coerce").fillna(1.0).clip(lower=1.0)
+    return ppg.where(ppg.notna(), total / games).fillna(0.0).to_numpy(dtype=float)
+
+
 class EnsemblePredictor:
     """Ensemble ML model for FPL points prediction."""
-    
+
+    MODEL_FILENAME = "ensemble_models_v2.pkl"
+    FEATURE_COLUMNS = [
+        'minutes_per_game', 'points_per_90', 'form_numeric', 'form_trend',
+        'influence_per_90', 'creativity_per_90', 'threat_per_90', 'ict_index_per_90',
+        'value_ratio', 'value_per_million', 'team_attack_strength',
+        'team_defence_strength', 'team_overall_strength', 'position_baseline',
+        'performance_vs_baseline', 'defensive_potential', 'availability_score',
+        'differential_score', 'cost_m', 'selected_by_percent',
+    ]
+
     def __init__(self, horizon: int = 6):
         self.horizon = horizon
         self.models = {}
@@ -282,38 +319,25 @@ class EnsemblePredictor:
                              historical_data: Optional[pd.DataFrame] = None) -> Tuple[np.ndarray, np.ndarray]:
         """Prepare features and targets for model training."""
         
-        # Select relevant features
-        feature_cols = [
-            'minutes_per_game', 'points_per_90', 'form_numeric', 'form_trend',
-            'influence_per_90', 'creativity_per_90', 'threat_per_90', 'ict_index_per_90',
-            'value_ratio', 'value_per_million', 'team_attack_strength', 
-            'team_defence_strength', 'team_overall_strength', 'position_baseline',
-            'performance_vs_baseline', 'defensive_potential', 'availability_score',
-            'differential_score', 'cost_m', 'selected_by_percent'
-        ]
-        
-        # Filter to available columns
-        available_cols = [col for col in feature_cols if col in players_df.columns]
-        self.feature_columns = available_cols
-        
-        if not available_cols:
-            # Return dummy data if no features available
-            return np.zeros((len(players_df), 1)), np.zeros(len(players_df))
-        
-        # Handle missing values and ensure numeric
-        X = players_df[available_cols].fillna(0).values
-        
-        # Ensure X is numeric
-        X = np.nan_to_num(X, nan=0.0, posinf=0.0, neginf=0.0)
-        
-        # Target: projected points for horizon (ensure numeric)
-        y = pd.to_numeric(players_df['total_points'], errors='coerce').fillna(0).values
-        
-        # Apply scaling
-        if len(X) > 0:
-            X = self.scaler.fit_transform(X)
-        
+        X = self._matrix(players_df, fit=True)
+        y = weekly_points(players_df)
         return X, y
+
+    def _matrix(self, players_df: pd.DataFrame, fit: bool) -> np.ndarray:
+        cols = list(self.FEATURE_COLUMNS) if fit or not self.feature_columns else list(self.feature_columns)
+        missing = [col for col in cols if col not in players_df.columns]
+        if missing:
+            raise ValueError(f"Missing model inputs: {missing}")
+        X = players_df[cols].apply(pd.to_numeric, errors='coerce').fillna(0.0).to_numpy(dtype=float)
+        X = np.nan_to_num(X, nan=0.0, posinf=0.0, neginf=0.0)
+        if fit:
+            self.feature_columns = cols
+            return self.scaler.fit_transform(X)
+        return self.scaler.transform(X)
+
+    def transform_features(self, players_df: pd.DataFrame) -> np.ndarray:
+        """Scale with the saved scaler. Refitting here would not match the model."""
+        return self._matrix(players_df, fit=False)
     
     def build_ensemble(self):
         """Build ensemble of ML models with optimized hyperparameters."""
@@ -419,32 +443,45 @@ class EnsemblePredictor:
         model_data = {
             'models': self.models,
             'scaler': self.scaler,
-            'feature_columns': self.feature_columns,
-            'feature_importance': self.feature_importance
+            'feature_columns': list(self.feature_columns),
+            'feature_importance': self.feature_importance,
+            'library_versions': library_versions(),
         }
         
-        with open(path / 'ensemble_models.pkl', 'wb') as f:
+        with open(path / self.MODEL_FILENAME, 'wb') as f:
             pickle.dump(model_data, f)
         
         print(f"Models saved to {path}")
     
     def load_models(self, path: Path):
-        """Load trained models from disk."""
-        model_file = path / 'ensemble_models.pkl'
-        
-        if model_file.exists():
+        """Load this version's model, or refuse it so the caller retrains.
+
+        A shared file, a different input list, another library release, or a
+        file that will not open must not be used: version 3 used to send 24
+        inputs to version 2's 20-input file and then fall back to points per game.
+        """
+        model_file = path / self.MODEL_FILENAME
+        if not model_file.exists():
+            return False
+        try:
             with open(model_file, 'rb') as f:
                 model_data = pickle.load(f)
-            
-            self.models = model_data['models']
-            self.scaler = model_data['scaler']
-            self.feature_columns = model_data['feature_columns']
-            self.feature_importance = model_data['feature_importance']
-            
-            print(f"Models loaded from {path}")
-            return True
-        
-        return False
+        except Exception as exc:
+            print(f"Saved model will not open ({exc}); retraining.")
+            return False
+        saved_features = list(model_data.get('feature_columns') or [])
+        if saved_features != list(self.FEATURE_COLUMNS):
+            print("Saved model input list differs; retraining.")
+            return False
+        if model_data.get('library_versions') != library_versions():
+            print("Saved model library versions differ; retraining.")
+            return False
+        self.models = model_data['models']
+        self.scaler = model_data['scaler']
+        self.feature_columns = saved_features
+        self.feature_importance = model_data.get('feature_importance') or {}
+        print(f"Models loaded from {path}")
+        return True
 
 
 # =============================================================================
@@ -635,12 +672,17 @@ def prepare_players_enhanced(bootstrap: dict, team_strength: Dict) -> pd.DataFra
     numeric_columns = [
         'cost_tenths', 'selected_by_percent', 'minutes', 'total_points',
         'points_per_game', 'form', 'influence', 'creativity', 'threat', 
-        'ict_index', 'ep_next', 'ep_this', 'chance_of_playing_next_round'
+        'ict_index', 'ep_next', 'ep_this'
     ]
     
     for col in numeric_columns:
         if col in elements.columns:
             elements[col] = pd.to_numeric(elements[col], errors='coerce').fillna(0)
+    # A blank chance is "no injury news", not a 0% chance of playing.
+    if 'chance_of_playing_next_round' in elements.columns:
+        elements['chance_of_playing_next_round'] = pd.to_numeric(
+            elements['chance_of_playing_next_round'], errors='coerce'
+        )
     
     # Convert costs and percentages
     elements['cost_m'] = elements['cost_tenths'].astype(float) / 10.0
@@ -690,27 +732,20 @@ def run_ml_prediction(players_df: pd.DataFrame,
             # Save models
             predictor.save_models(MODEL_DIR)
     
-    # Generate predictions
+    # Generate predictions. Use the fitted scaler; do not fit it again.
     print("Generating predictions...")
-    X_pred, _ = predictor.prepare_training_data(players_enhanced)
-    
-    if len(X_pred) > 0 and X_pred.shape[1] > 0:
-        try:
+    try:
+        X_pred = predictor.transform_features(players_enhanced)
+        if len(X_pred) > 0 and X_pred.shape[1] > 0:
             predictions, uncertainties = predictor.predict(X_pred, return_std=True)
-            
-            players_enhanced['proj_horizon'] = predictions * horizon
-            players_enhanced['proj_std'] = uncertainties * np.sqrt(horizon)
-            players_enhanced['proj_per_match'] = predictions
-        except Exception as e:
-            print(f"Warning: ML prediction failed ({e}), using fallback")
-            # Fallback to simple projections
-            ppg = pd.to_numeric(players_enhanced.get('points_per_game', 0), errors='coerce').fillna(0)
-            players_enhanced['proj_horizon'] = ppg * horizon
-            players_enhanced['proj_std'] = ppg * 0.3
-            players_enhanced['proj_per_match'] = ppg
-    else:
-        # Fallback to simple projections
-        print("Using fallback projections (insufficient features)")
+            weekly = np.asarray(predictions, dtype=float)
+            players_enhanced['proj_per_match'] = weekly
+            players_enhanced['proj_horizon'] = weekly * horizon
+            players_enhanced['proj_std'] = np.asarray(uncertainties, dtype=float) * np.sqrt(horizon)
+        else:
+            raise ValueError("no model inputs")
+    except Exception as e:
+        print(f"Warning: ML prediction failed ({e}), using fallback")
         ppg = pd.to_numeric(players_enhanced.get('points_per_game', 0), errors='coerce').fillna(0)
         players_enhanced['proj_horizon'] = ppg * horizon
         players_enhanced['proj_std'] = ppg * 0.3

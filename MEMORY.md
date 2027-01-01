@@ -128,3 +128,8 @@ Jun 24 by FIFA (same match) — pair-only dedup prevents the double-count.
 **How to apply:** Degrades gracefully — any FIFA fetch failure (offline/API change) or
 `live_results_provider: none` falls back to the Kaggle feed, so CI/offline runs are unaffected (tests mock
 HTTP). If FIFA changes the 2026 season id, update `fifa_season_id` in config.
+
+## 2027-01-01, FPL repairs: blank chance is fit, weekly points, separate models
+**What was decided:** A blank `chance_of_playing_next_round` is no injury news. With status `a` the player is fit; versions 2 and 3 and the notebook must not fill that blank with 0, and `buy_in_blocked` must agree. Versions 2 and 3 each save their own model file and retrain when the input list or library version differs or the file will not open. They train on points per game and project that weekly figure times the horizon. Version 1 splits the formation minima from the maxima, and weighs the points-per-90 fallback by minutes per appearance. Library versions are pinned in `requirements.txt`, including PuLP 2.9.0, because PuLP 4.4 has no `LpVariable.dicts`, and XGBoost 3.5.0, because 2.1.3 will not load on macOS without a separate OpenMP library.
+**Why:** Those faults blocked fit players, made version 3 ignore its model, projected season totals as if they were one gameweek, and stopped a fresh install.
+**What was rejected:** Sharing `models/ensemble_models.pkl`; training on season `total_points`; treating a blank chance as 0%; leaving the install unpinned; pinning XGBoost 2.1.3. The next-gameweek model is a later change, not part of these repairs. LightGBM's macOS wheel still needs Homebrew's OpenMP runtime; that is not a Python package, so the pin cannot remove it.

@@ -1,0 +1,24 @@
+# Pinned so a fresh install can run the FPL optimizers and the World Cup package.
+# PuLP 2.9.0 still has LpVariable.dicts. PuLP 4.4 removed it, and every squad
+# solver here calls it. scikit-learn and XGBoost are pinned because a model
+# saved by one release will not open under another. XGBoost 2.1.3 will not
+# load on macOS without a separate OpenMP library; 3.5.0 will.
+
+pandas==2.2.3
+numpy==2.1.3
+requests==2.32.3
+pulp==2.9.0
+tqdm==4.67.1
+scikit-learn==1.5.2
+xgboost==3.5.0
+joblib==1.4.2
+scipy==1.14.1
+pyyaml==6.0.2
+pyarrow==18.1.0
+beautifulsoup4==4.12.3
+kaggle==1.6.17
+streamlit==1.41.1
+plotly==5.24.1
+lightgbm==4.5.0
+optuna==4.1.0
+pytest==8.3.4
