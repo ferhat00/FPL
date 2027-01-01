@@ -351,7 +351,8 @@ def test_saved_model_predicts_without_fallback(tmp_path, monkeypatch, capsys):
     import fpl_optimizer_v3 as v3
 
     elements = []
-    for i in range(1, 37):
+    # Cross-validation runs only above 100 players, which is the path that starts workers.
+    for i in range(1, 121):
         row = _element(i, 100, points=20 + i, ppg=2.0, minutes=900, cost=50)
         row["element_type"] = (i % 4) + 1
         row["team"] = (i % 6) + 1
