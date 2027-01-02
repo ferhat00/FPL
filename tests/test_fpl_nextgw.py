@@ -2,15 +2,23 @@
 
 Intent: the approved model. The label is points in the gameweek being predicted,
 inputs stop before that deadline, and the new predictions are not hand-set
-multipliers. Source: the approved build for the next-gameweek model.
+multipliers. Source: the approved build for the next-gameweek model, and the
+review of the live ranking.
 """
 from __future__ import annotations
+
+import json
+import sys
+from pathlib import Path
 
 import numpy as np
 import pandas as pd
 import pytest
 
 import fpl_nextgw as ng
+
+sys.path.insert(0, "scripts")
+import replay_nextgw  # noqa: E402
 
 
 def _match(code, element, gameweek, points, minutes, goals=0, xg=0.2, team="Burnley", opp="Arsenal", home=1, season="2024-25", pos=3, fixture=None):
@@ -63,36 +71,78 @@ def _panel():
     return ng.build_panel(pd.DataFrame(rows), snapshots=None)
 
 
-def test_label_is_next_gameweek_points():
-    panel = _panel()
-    target = panel[(panel["code"] == 1) & (panel["round"] == 2)].iloc[0]
-    assert target["y"] == 9
-    assert target["y"] != 2
-    train = panel.dropna(subset=["n_hist"])
+def _install_cache(root: Path, points=((1, 2, 0.1), (2, 9, 1.5))) -> None:
+    """A complete cache small enough for project_current, with no network."""
+    vaastav = root / "vaastav"
+    vaastav.mkdir(parents=True)
+    columns = [
+        "position", "element", "team", "opponent_team", "GW", "was_home", "fixture",
+        "kickoff_time", "value", "selected", "transfers_balance", "team_h_score", "team_a_score",
+    ] + ng.STAT_COLUMNS
+    rows = []
+    for gameweek, points_scored, expected_goals in points:
+        row = {column: 0 for column in columns}
+        row.update(
+            position="MID", element=10, team="Burnley", opponent_team=2, GW=gameweek,
+            was_home=True, fixture=gameweek * 10, kickoff_time=f"2024-08-{gameweek:02d}T14:00:00Z",
+            value=55, selected=1000, transfers_balance=10, team_h_score=1, team_a_score=0,
+            minutes=90, total_points=points_scored, expected_goals=expected_goals, starts=1,
+        )
+        rows.append(row)
+    pd.DataFrame(rows).to_csv(vaastav / "2024-25-merged_gw.csv", index=False)
+    empty = pd.DataFrame(columns=columns)
+    for season in ng.VAASTAV_SEASONS:
+        if season != "2024-25":
+            empty.to_csv(vaastav / f"{season}-merged_gw.csv", index=False)
+        pd.DataFrame({"id": [10], "code": [1], "element_type": [3], "web_name": ["P1"]}).to_csv(
+            vaastav / f"{season}-players_raw.csv", index=False
+        )
+        pd.DataFrame({"id": [1, 2], "name": ["Burnley", "Arsenal"]}).to_csv(
+            vaastav / f"{season}-teams.csv", index=False
+        )
+        pd.DataFrame({"event": [4], "team_h": [1], "team_a": [2], "finished": [False]}).to_csv(
+            vaastav / f"{season}-fixtures.csv", index=False
+        )
+    api = root / "api"
+    api.mkdir()
+    (api / "bootstrap.json").write_text(json.dumps({
+        "teams": [{"id": 1, "name": "Burnley"}, {"id": 2, "name": "Arsenal"}],
+        "elements": [{"id": 10, "code": 1, "web_name": "P1", "element_type": 3}],
+        "events": [
+            {"id": 3, "finished": False, "deadline_time": "2020-01-01T00:00:00Z"},
+            {"id": 4, "finished": False, "deadline_time": "2099-01-01T00:00:00Z"},
+        ],
+    }))
+    (api / "fixtures.json").write_text(json.dumps([
+        {"id": 30, "event": 3, "finished": False, "team_h": 1, "team_a": 2},
+        {"id": 40, "event": 4, "finished": False, "team_h": 1, "team_a": 2},
+    ]))
+
+
+def test_label_is_next_gameweek_points(monkeypatch):
     captured = {}
 
-    class _Capture:
+    class _Regressor:
+        def __init__(self, **kwargs):
+            captured["params"] = kwargs
+
         def fit(self, matrix, label, sample_weight=None):
             captured["label"] = np.asarray(label)
-            captured["weight"] = np.asarray(sample_weight)
+            captured["columns"] = list(matrix.columns)
             return self
 
         def predict(self, matrix):
             return np.zeros(len(matrix))
 
-    real = ng.fit_regressor
-    def _fit(train_frame, columns=None):
-        model = _Capture()
-        model.fit(train_frame[columns or ng.model_columns(train_frame)], train_frame["y"], sample_weight=ng.sample_weight(train_frame["sidx"]))
-        return model
-
-    ng.fit_regressor = _fit
-    try:
-        _fit(train)
-    finally:
-        ng.fit_regressor = real
-    assert 9 in captured["label"]
+    monkeypatch.setattr("lightgbm.LGBMRegressor", _Regressor)
+    train = _panel().dropna(subset=["n_hist"])
+    ng.fit_regressor(train)
     assert list(captured["label"]) == list(train["y"])
+    assert 9 in captured["label"]
+    target = train[(train["code"] == 1) & (train["round"] == 2)].iloc[0]
+    assert target["y"] == 9
+    assert "y" not in captured["columns"]
+    assert captured["params"]["n_estimators"] == 350
 
 
 def test_inputs_exclude_the_target_gameweek():
@@ -106,20 +156,29 @@ def test_inputs_exclude_the_target_gameweek():
     columns = ng.model_columns(panel)
     for name in ("y", "ymin", "ep_next", "lf", "lag", "cso"):
         assert name not in columns
-    for name in ("minutes_s", "minutes_l", "total_points_90s", "expected_goals_90l", "ict_index_s", "bonus_s", "defensive_contribution_l", "pos", "l_value", "l_sel", "nfix", "home", "r_att", "o_def", "avail"):
-        assert name in columns or name in ("avail",) and "avail" not in panel.columns
-    assert "total_points_s" in columns
-    assert "nfix" in columns
-    assert "r_att" in columns
-    assert "o_att" in columns
+    for name in (
+        "minutes_s", "minutes_l", "total_points_90s", "expected_goals_90l",
+        "ict_index_s", "bonus_s", "defensive_contribution_l", "pos", "l_value",
+        "l_sel", "nfix", "home", "r_att", "o_def", "avail", "penalties_order",
+    ):
+        assert name in columns
+    assert pd.isna(target["avail"])
+    assert pd.isna(target["penalties_order"])
 
 
 def test_named_inputs_and_no_excluded_sources():
     panel = _panel()
     columns = ng.model_columns(panel)
-    assert "penalties_order" not in columns or "penalties_order" in ng.AVAIL_COLUMNS
-    banned = {"ep_next", "lf", "lag", "cso"}
-    assert banned.isdisjoint(columns)
+    assert "total_points_s" in columns
+    assert "nfix" in columns
+    assert "r_att" in columns
+    assert "o_att" in columns
+    assert "penalties_order" in columns
+    assert pd.isna(panel["penalties_order"]).all()
+    assert "ep_next" not in columns
+    assert "lf" not in columns
+    assert "lag" not in columns
+    assert "cso" not in columns
     assert ng.MODEL_PARAMS["n_estimators"] == 350
     assert ng.MODEL_PARAMS["learning_rate"] == 0.03
     assert ng.MODEL_PARAMS["num_leaves"] == 24
@@ -127,69 +186,244 @@ def test_named_inputs_and_no_excluded_sources():
     assert list(weights) == [0.5, 0.5, 1.0, 1.0]
 
 
-def test_model_spec_and_no_hand_set_multipliers(monkeypatch):
+def _element(player_id, position, team, web_name, status="a", chance=None, cost=50):
+    return {
+        "id": player_id,
+        "web_name": web_name,
+        "first_name": "A",
+        "second_name": web_name,
+        "element_type": position,
+        "team": team,
+        "now_cost": cost,
+        "status": status,
+        "chance_of_playing_next_round": chance,
+        "minutes": 900,
+        "total_points": 40,
+        "points_per_game": 4.0,
+        "form": "5.0",
+        "selected_by_percent": 10.0,
+        "influence": 10,
+        "creativity": 10,
+        "threat": 10,
+        "ict_index": 20,
+        "ep_next": 4.0,
+        "ep_this": 4.0,
+        "code": player_id,
+    }
+
+
+def test_model_spec_and_no_hand_set_multipliers(tmp_path, monkeypatch):
     import lightgbm as lgb
     import fpl_optimizer_v3 as v3
 
-    panel = _panel()
-    train = panel.dropna(subset=["n_hist"]).copy()
-    # Repeat the rows so the regressor has enough leaves to fit the stated model.
+    train = _panel().dropna(subset=["n_hist"])
     train = pd.concat([train] * 40, ignore_index=True)
     model = ng.fit_regressor(train)
     assert isinstance(model, lgb.LGBMRegressor)
     assert model.get_params()["n_estimators"] == 350
     assert model.get_params()["learning_rate"] == 0.03
     assert model.get_params()["num_leaves"] == 24
-    raw = np.array([5.0])
 
-    def _project(players, horizon, root=None):
-        ranked = players.copy()
-        ranked["proj_per_match"] = raw[0]
-        ranked["proj_horizon"] = raw[0] * 2
-        ranked["proj_std"] = 0.0
-        return ranked
+    _install_cache(tmp_path)
 
+    class _Five:
+        _fpl_columns = ["pos"]
+
+        def predict(self, frame):
+            return np.full(len(frame), 5.0)
+
+    monkeypatch.setattr(ng, "fit_regressor", lambda *args, **kwargs: _Five())
+    monkeypatch.setattr(ng, "CACHE_DIR", tmp_path)
+    monkeypatch.setattr(ng, "ensure_cache", lambda root=None: tmp_path)
     monkeypatch.setattr(ng, "model_is_default", lambda path=None: True)
-    monkeypatch.setattr(ng, "project_current", _project)
-    element = {
-        "id": 1,
-        "web_name": "Haaland",
-        "first_name": "Erling",
-        "second_name": "Haaland",
-        "element_type": 4,
-        "team": 1,
-        "now_cost": 150,
-        "status": "a",
-        "chance_of_playing_next_round": None,
-        "minutes": 900,
-        "total_points": 80,
-        "points_per_game": 8.0,
-        "form": "8.0",
-        "selected_by_percent": 60.0,
-        "influence": 10,
-        "creativity": 10,
-        "threat": 10,
-        "ict_index": 20,
-        "ep_next": 9.0,
-        "ep_this": 9.0,
-    }
+    positions = [1, 1, 2, 2, 2, 2, 2, 3, 3, 3, 3, 3, 4, 4, 4, 4]
+    teams = [1, 2, 1, 2, 3, 3, 4, 3, 2, 1, 4, 5, 4, 5, 5, 1]
+    names = ["A", "B", "C", "D", "E", "F", "G", "Haaland", "I", "J", "K", "L", "M", "N", "O", "Hurt"]
+    elements = [
+        _element(index + 1, position, team, name, status="i" if name == "Hurt" else "a", chance=0 if name == "Hurt" else None)
+        for index, (position, team, name) in enumerate(zip(positions, teams, names))
+    ]
+    club_names = ["Burnley", "Arsenal", "Man City", "Chelsea", "Liverpool"]
     bootstrap = {
-        "elements": [element],
-        "teams": [{"id": 1, "name": "Man City", "short_name": "MCI"}],
-        "element_types": [{"id": 4, "singular_name_short": "FWD"}],
+        "elements": elements,
+        "teams": [{"id": index + 1, "name": name, "short_name": name[:3].upper()} for index, name in enumerate(club_names)],
+        "element_types": [
+            {"id": 1, "singular_name_short": "GKP"},
+            {"id": 2, "singular_name_short": "DEF"},
+            {"id": 3, "singular_name_short": "MID"},
+            {"id": 4, "singular_name_short": "FWD"},
+        ],
     }
+    (tmp_path / "api" / "bootstrap.json").write_text(json.dumps({
+        "teams": [{"id": index + 1, "name": name} for index, name in enumerate(club_names)],
+        "elements": [{"id": 10, "code": 1}],
+        "events": [{"id": 4, "finished": False, "deadline_time": "2099-01-01T00:00:00Z"}],
+    }))
+    (tmp_path / "api" / "fixtures.json").write_text(json.dumps([
+        {"id": 40, "event": 4, "finished": False, "team_h": 1, "team_a": 2},
+        {"id": 41, "event": 4, "finished": False, "team_h": 3, "team_a": 4},
+        {"id": 42, "event": 4, "finished": False, "team_h": 5, "team_a": 1},
+    ]))
     prepared = v3.prepare_players_enhanced(bootstrap, {})
+    direct = ng.project_current(prepared, horizon=2, root=tmp_path)
     engineer = v3.AdvancedFeatureEngineer(bootstrap, pd.DataFrame(), {})
-    projected = v3.run_ml_prediction(prepared, engineer, horizon=6, gameweeks=18)
-    assert float(projected["proj_per_match"].iloc[0]) == 5.0
+    projected = v3.run_ml_prediction(prepared, engineer, horizon=2, gameweeks=18)
+    assert float(projected["proj_per_match"].iloc[0]) == pytest.approx(float(direct["proj_per_match"].iloc[0]))
     featured = engineer.engineer_features(prepared)
+    haaland = featured[featured["web_name"] == "Haaland"].iloc[0]
     multiplier = (
-        float(featured["premium_bias"].iloc[0]) * 0.4
-        + float(featured["popularity_bias"].iloc[0]) * 0.3
-        + float(featured["elite_team_bias"].iloc[0]) * 0.3
+        float(haaland["premium_bias"]) * 0.4
+        + float(haaland["popularity_bias"]) * 0.3
+        + float(haaland["elite_team_bias"]) * 0.3
     )
     assert multiplier > 1.2
-    assert float(projected["proj_per_match"].iloc[0]) != pytest.approx(5.0 * multiplier)
+    ranked_haaland = projected[projected["web_name"] == "Haaland"].iloc[0]
+    raw = float(direct[direct["web_name"] == "Haaland"]["proj_per_match"].iloc[0])
+    assert float(ranked_haaland["proj_per_match"]) == pytest.approx(raw)
+    assert float(ranked_haaland["proj_per_match"]) != pytest.approx(raw * multiplier)
+    assert "availability_score" in projected.columns
+    assert "form_numeric" in projected.columns
+    hurt = projected[projected["web_name"] == "Hurt"].iloc[0]
+    assert float(hurt["availability_score"]) <= 0.1
+    solution = v3.RiskAwareOptimizer(0.3).solve_optimal_squad(projected, budget_m=100.0)
+    assert len(solution["picked"]) == 15
+    assert "Hurt" not in set(projected.loc[projected["player_id"].isin(solution["picked"]), "web_name"])
+    roster, _summary = v3.format_output_enhanced(projected, solution, horizon=2)
+    saved = tmp_path / "squad.csv"
+    roster[["player_id", "display_name", "availability_score", "form_numeric", "starting", "captain"]].to_csv(saved, index=False)
+    loaded = pd.read_csv(saved)
+    assert len(loaded) == 15
+    assert loaded["availability_score"].min() > 0.1
+
+
+def test_project_current_uses_the_newest_finished_match(tmp_path, monkeypatch):
+    _install_cache(tmp_path)
+
+    class _Echo:
+        _fpl_columns = ["total_points_s"]
+
+        def predict(self, frame):
+            return frame["total_points_s"].to_numpy(dtype=float)
+
+    monkeypatch.setattr(ng, "fit_regressor", lambda *args, **kwargs: _Echo())
+    players = pd.DataFrame({
+        "player_id": [10],
+        "code": [1],
+        "pos": ["MID"],
+        "team_name": ["Burnley"],
+        "status": ["a"],
+        "penalties_order": [0],
+        "corners_and_indirect_freekicks_order": [0],
+    })
+    ranked = ng.project_current(players, horizon=1, root=tmp_path)
+    # Worked out from the two finished matches, not from the panel row before the second.
+    expected = float(pd.Series([2.0, 9.0]).ewm(halflife=3, adjust=True).mean().iloc[-1])
+    assert ranked is not None
+    assert float(ranked["proj_per_match"].iloc[0]) == pytest.approx(expected)
+    assert expected != pytest.approx(2.0)
+
+
+def test_penalty_order_zero_is_blank(tmp_path, monkeypatch):
+    _install_cache(tmp_path)
+    seen = {}
+
+    class _Echo:
+        _fpl_columns = ["penalties_order", "corners_and_indirect_freekicks_order"]
+
+        def predict(self, frame):
+            seen["penalties"] = frame["penalties_order"].tolist()
+            seen["corners"] = frame["corners_and_indirect_freekicks_order"].tolist()
+            return frame["penalties_order"].fillna(-1).to_numpy(dtype=float)
+
+    monkeypatch.setattr(ng, "fit_regressor", lambda *args, **kwargs: _Echo())
+    # The notebook's fetch fills a blank number with 0 before this call.
+    players = pd.DataFrame({
+        "player_id": [10, 11],
+        "code": [1, 2],
+        "pos": ["MID", "MID"],
+        "team_name": ["Burnley", "Burnley"],
+        "status": ["a", "a"],
+        "penalties_order": [0, 1],
+        "corners_and_indirect_freekicks_order": [0.0, 2],
+        "now_cost": [0, 55],
+        "form": [0, 5],
+    })
+    ranked = ng.project_current(players, horizon=1, root=tmp_path)
+    assert seen["penalties"][0] != 0
+    assert pd.isna(seen["penalties"][0])
+    assert seen["penalties"][1] == 1
+    assert pd.isna(seen["corners"][0])
+    assert seen["corners"][1] == 2
+    assert float(ranked["proj_per_match"].iloc[0]) == pytest.approx(-1.0)
+    assert float(ranked["proj_per_match"].iloc[1]) == pytest.approx(1.0)
+
+
+def test_unfinished_history_is_not_a_score(tmp_path):
+    api = tmp_path / "api"
+    (api / "es").mkdir(parents=True)
+    (api / "bootstrap.json").write_text(json.dumps({
+        "teams": [{"id": 1, "name": "Burnley"}, {"id": 2, "name": "Arsenal"}],
+        "elements": [{"id": 10, "code": 1, "web_name": "P1", "element_type": 3}],
+    }))
+    (api / "fixtures.json").write_text(json.dumps([
+        {"id": 1, "finished": True, "team_h": 1, "team_a": 2},
+        {"id": 2, "finished": False, "team_h": 1, "team_a": 2},
+    ]))
+    (api / "es" / "10.json").write_text(json.dumps({"history": [
+        {"fixture": 1, "was_home": True, "round": 1, "minutes": 90, "total_points": 6},
+        {"fixture": 2, "was_home": True, "round": 2, "minutes": 0, "total_points": 0},
+    ]}))
+    history = ng._read_api_history(tmp_path)
+    assert list(history["round"]) == [1]
+    assert int(history["total_points"].iloc[0]) == 6
+
+
+def test_horizon_starts_at_the_next_deadline(tmp_path):
+    _install_cache(tmp_path)
+    schedule = ng._upcoming_schedule(tmp_path, horizon=1)
+    assert len(schedule) == 1
+    # Gameweek 3's deadline is in the past and its fixture is unfinished. It is not next.
+    assert schedule[0]["team"].tolist() == ["Burnley", "Arsenal"]
+    passed = ng._coming_events(json.loads((tmp_path / "api" / "bootstrap.json").read_text()))
+    assert passed[0] == 4
+    assert 3 not in passed
+
+
+def test_current_season_cache_refreshes_when_a_gameweek_finishes(tmp_path, monkeypatch):
+    state = {"finished": False}
+    calls = []
+
+    def fetch(url):
+        calls.append(url)
+        if "bootstrap-static" in url:
+            events = [{"id": 1, "finished": True, "deadline_time": "2020-01-01T00:00:00Z"}] if state["finished"] else []
+            return json.dumps({"elements": [{"id": 7}], "events": events, "teams": []}).encode()
+        if url.endswith("fixtures/"):
+            return b"[]"
+        if "element-summary" in url:
+            return b"{}"
+        return b"id\n"
+
+    def load_panel(root=None, refresh=False):
+        path = ng.cache_dir(root) / "panel.parquet"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        pd.DataFrame({"t": [1]}).to_parquet(path)
+        return pd.read_parquet(path)
+
+    monkeypatch.setattr(ng, "VAASTAV_SEASONS", ("2025-26",))
+    monkeypatch.setattr(ng, "CORE_SEASONS", (("2025-2026", 2025, 1), ("2026-2027", 2026, 1)))
+    monkeypatch.setattr(ng, "_fetch", fetch)
+    monkeypatch.setattr(ng, "load_panel", load_panel)
+    ng.ensure_cache(tmp_path)
+    after_first = len(calls)
+    ng.ensure_cache(tmp_path)
+    assert len(calls) == after_first + 1  # only the bootstrap check
+    assert not list(tmp_path.rglob("*.part"))
+    state["finished"] = True
+    ng.ensure_cache(tmp_path)
+    assert sum(url.endswith("fixtures/") for url in calls) >= 2
+    assert (tmp_path / "api" / "es" / "7.json").exists()
+    assert not list(tmp_path.rglob("*.part"))
 
 
 def test_horizon_adds_each_gameweek():
@@ -209,44 +443,64 @@ def test_horizon_adds_each_gameweek():
 
 
 def test_notebook_ranks_from_its_own_cells(tmp_path, monkeypatch):
-    import base64
-    import json
-    from pathlib import Path
-
     notebook = json.loads(Path("fpl-lightgbm.ipynb").read_text())
-    cell = None
+    source_cell = None
+    apply_cell = None
+    main_cell = None
     for item in notebook["cells"]:
-        source = "".join(item["source"]) if isinstance(item["source"], list) else item["source"]
-        if "apply_next_gameweek_rank" in source:
-            cell = source
-            break
-    assert cell is not None
-    assert "MODEL_BEATS_FORMULA = True" in cell
-    start = cell.index('"""') + 3
-    end = cell.index('"""', start)
-    assert base64.b64decode(cell[start:end]).decode() == Path("fpl_nextgw.py").read_text()
-    monkeypatch.chdir(tmp_path)
+        source = item["source"] if isinstance(item["source"], str) else "".join(item["source"])
+        if source.startswith('"""Next-gameweek points model.'):
+            source_cell = source
+        if "def apply_next_gameweek_rank" in source:
+            apply_cell = source
+        if "apply_next_gameweek_rank(df_players, horizon=DEFAULT_HORIZON)" in source:
+            main_cell = source
+    assert source_cell == Path("fpl_nextgw.py").read_text()
+    assert apply_cell is not None and "base64" not in apply_cell
+    assert main_cell is not None
+    decision = json.loads(Path("fpl_nextgw_replay.json").read_text())
     namespace = {"__name__": "notebook"}
-    exec(cell, namespace)
-    frame = pd.DataFrame({"player_id": [1], "proj_per_gw": [1.0], "proj_horizon": [6.0]})
-    namespace["MODEL_BEATS_FORMULA"] = False
-    kept = namespace["apply_next_gameweek_rank"](frame)
-    assert float(kept["proj_per_gw"].iloc[0]) == 1.0
-    namespace["MODEL_BEATS_FORMULA"] = True
+    exec(source_cell, namespace)
+    exec(apply_cell, namespace)
+    assert namespace["REPLAY_DECISION"]["model_beats_formula"] == decision["model_beats_formula"]
+    assert namespace["REPLAY_DECISION"]["model_beats_formula"] is True
+    monkeypatch.chdir(tmp_path)
+    _install_cache(tmp_path / "cache" / "nextgw")
+    namespace["ensure_cache"] = lambda root=None: Path("cache/nextgw")
+    namespace["DEFAULT_HORIZON"] = 5
 
-    def _fake_namespace():
-        return {
-            "ensure_cache": lambda *args, **kwargs: None,
-            "project_current": lambda players, horizon, root=None: players.assign(
-                proj_per_match=4.0, proj_horizon=4.0 * horizon, proj_std=0.0
-            ),
-        }
+    class _Echo:
+        _fpl_columns = ["penalties_order"]
 
-    namespace["_nextgw_namespace"] = _fake_namespace
-    ranked = namespace["apply_next_gameweek_rank"](frame, horizon=6)
-    assert float(ranked["proj_per_gw"].iloc[0]) == 4.0
-    assert float(ranked["proj_horizon"].iloc[0]) == 24.0
-    assert not Path("fpl_nextgw.py").exists()
+        def predict(self, frame):
+            return frame["penalties_order"].fillna(-1).to_numpy(dtype=float)
+
+    namespace["fit_regressor"] = lambda *args, **kwargs: _Echo()
+    received = []
+    real = namespace["project_current"]
+
+    def _watch(players, horizon, root=None):
+        received.append(horizon)
+        return real(players, horizon, root)
+
+    namespace["project_current"] = _watch
+    frame = pd.DataFrame({
+        "player_id": [10],
+        "code": [1],
+        "position": ["MID"],
+        "team_name": ["Burnley"],
+        "status": ["a"],
+        "penalties_order": [0],
+        "corners_and_indirect_freekicks_order": [0],
+        "proj_per_gw": [1.0],
+        "proj_horizon": [5.0],
+    })
+    namespace["df_players"] = frame
+    exec("df_players = apply_next_gameweek_rank(df_players, horizon=DEFAULT_HORIZON)", namespace)
+    ranked = namespace["df_players"]
+    assert received == [5]
+    assert float(ranked["proj_per_gw"].iloc[0]) == pytest.approx(-1.0)
+    assert not (tmp_path / "fpl_nextgw.py").exists()
 
 
 def test_automatic_substitution_scores_the_player_who_played():
@@ -262,6 +516,6 @@ def test_automatic_substitution_scores_the_player_who_played():
     actual[12] = 3.0
     prediction = {player: 1.0 for player in list(eleven) + [12]}
     prediction[6] = 4.0
-    scored = ng.squad_points(eleven + [12], eleven, 5, prediction, actual, minutes, position)
+    scored = replay_nextgw.squad_points(eleven + [12], eleven, 5, prediction, actual, minutes, position)
     # Eleven after the sub is 13, plus the vice-captain's 1 because the captain did not play.
     assert scored == pytest.approx(14.0)

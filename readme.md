@@ -58,10 +58,10 @@ deactivate
 
 Version 3 and the notebook can rank players with a LightGBM model trained on points in the next gameweek. It uses only what was known before that deadline, including recent points. It does not use bookmaker odds, FPL's own expected points, or the old hand-set star multipliers.
 
-History is downloaded once into `cache/nextgw` (not part of the repository) from the FPL API, [vaastav/Fantasy-Premier-League](https://github.com/vaastav/Fantasy-Premier-League) from 2022/23, and [olbauday/FPL-Core-Insights](https://github.com/olbauday/FPL-Core-Insights).
+History is kept in `cache/nextgw` (not part of the repository) from the FPL API, [vaastav/Fantasy-Premier-League](https://github.com/vaastav/Fantasy-Premier-League) from 2022/23, and [olbauday/FPL-Core-Insights](https://github.com/olbauday/FPL-Core-Insights). Finished seasons stay on disk. This season's files are downloaded again when a gameweek has finished since the last build.
 
 ```bash
-python scripts/replay_nextgw.py
+python scripts/replay_nextgw.py --refresh
 python fpl_optimizer_v3.py --horizon 6 --budget 100.0
 ```
 
@@ -104,7 +104,7 @@ python fpl_optimizer.py --horizon 6 --budget 100.0 --threads 8
   ```
 - **PuLP not found / solver errors:** install from `requirements.txt` (`pulp==2.9.0`). PuLP 4.4 removed `LpVariable.dicts`, which the squad solver calls. The bundled CBC solver should run out of the box.
 - **XGBoost will not import:** use `xgboost==3.5.0` from `requirements.txt`. Release 2.1.3 looks for a separate OpenMP library and does not start on a Mac without one.
-- **Phase 2 of the notebook will not import LightGBM on macOS:** that wheel expects Homebrew's OpenMP runtime (`brew install libomp`). The transfer advice does not import LightGBM, so it runs without that step.
+- **LightGBM will not import on macOS:** the next-gameweek ranking, in version 3 and in the notebook, expects Homebrew's OpenMP runtime (`brew install libomp`). Without it the ranking falls back and says so.
 - **SSL/cert errors on macOS:**
   ```bash
   /Applications/Python\ 3*/Install\ Certificates.command

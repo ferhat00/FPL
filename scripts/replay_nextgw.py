@@ -14,6 +14,7 @@ import json
 import os
 import sys
 from pathlib import Path
+from typing import Optional
 
 import numpy as np
 import pandas as pd
@@ -114,10 +115,9 @@ def _score(panel: pd.DataFrame, predictions: pd.DataFrame, label: str) -> pd.Dat
     weeks = []
     for moment, group in predictions.groupby("t"):
         week = panel[panel["t"] == moment].drop_duplicates("element").set_index("element")
-        cost = week["now_cost"] if "now_cost" in week.columns else week.get("s_cost")
-        if cost is None:
+        if "now_cost" not in week.columns:
             continue
-        price = ng.price_tenths(cost)
+        price = price_tenths(week["now_cost"])
         keep = price.notna() & week["pos"].notna()
         week = week[keep]
         price = price[keep]
@@ -126,21 +126,21 @@ def _score(panel: pd.DataFrame, predictions: pd.DataFrame, label: str) -> pd.Dat
             continue
         work = week[["pos", "team"]].copy()
         try:
-            squad, eleven, captain = ng.best_squad(work, pred, price)
+            squad, eleven, captain = best_squad(work, pred, price)
         except RuntimeError as exc:
             print(f"{label} {int(moment)}: {exc}")
             continue
         actual = week["y"].to_dict()
         minutes = week["ymin"].to_dict()
         position = week["pos"].astype(int).to_dict()
-        points = ng.squad_points(squad, eleven, captain, pred.to_dict(), actual, minutes, position)
+        points = squad_points(squad, eleven, captain, pred.to_dict(), actual, minutes, position)
         played = week["ymin"] > 0
         weeks.append({
             "t": int(moment),
             "model": label,
             "points": points,
-            "rank_correlation": ng.rank_correlation(pred, week["y"]),
-            "rmse": ng.rmse(pred[played], week.loc[played, "y"]),
+            "rank_correlation": rank_correlation(pred, week["y"]),
+            "rmse": rmse(pred[played], week.loc[played, "y"]),
         })
     return pd.DataFrame(weeks)
 
@@ -165,24 +165,11 @@ def main() -> None:
     panel = ng.load_panel(cache, refresh=args.refresh)
     weeks = replay_weeks(panel)
     print(f"Gameweeks with a label: {len(weeks)}", flush=True)
-    saved = cache / "replay"
-    saved.mkdir(parents=True, exist_ok=True)
-    model_path = saved / "model.parquet"
-    formula_path = saved / "formula.parquet"
-    if model_path.exists() and not args.refresh:
-        model_pred = pd.read_parquet(model_path)
-        print(f"Loaded cached model predictions: {len(model_pred)}", flush=True)
-    else:
-        model_pred = ng.walk_forward(panel, weeks)
-        model_pred.to_parquet(model_path, index=False)
-        print(f"Saved model predictions: {len(model_pred)}", flush=True)
-    if formula_path.exists() and not args.refresh:
-        formula_pred = pd.read_parquet(formula_path)
-        print(f"Loaded cached formula predictions: {len(formula_pred)}", flush=True)
-    else:
-        formula_pred = _formula_predictions(panel, weeks, cache)
-        formula_pred.to_parquet(formula_path, index=False)
-        print(f"Saved formula predictions: {len(formula_pred)}", flush=True)
+    # Predictions are refit every run. A saved file would certify an older model.
+    model_pred = walk_forward(panel, weeks)
+    print(f"Model predictions: {len(model_pred)}", flush=True)
+    formula_pred = _formula_predictions(panel, weeks, cache)
+    print(f"Formula predictions: {len(formula_pred)}", flush=True)
     ep = panel[panel["t"].isin(weeks)][["t", "element", "ep_next"]].rename(columns={"ep_next": "pred"})
     ep["pred"] = pd.to_numeric(ep["pred"], errors="coerce").fillna(0)
     scored = pd.concat([
@@ -190,6 +177,13 @@ def main() -> None:
         _score(panel, formula_pred, "repaired formula"),
         _score(panel, ep, "ep_next"),
     ], ignore_index=True)
+    # A week one ranking could not solve is left out of every average.
+    if not scored.empty:
+        common = None
+        for name in scored["model"].unique():
+            weeks_solved = set(scored.loc[scored["model"] == name, "t"])
+            common = weeks_solved if common is None else common & weeks_solved
+        scored = scored[scored["t"].isin(common)]
     summary = scored.groupby("model")[["points", "rank_correlation", "rmse"]].mean()
     print(summary.round(3).to_string())
     model_points = float(summary.loc["next-gameweek model", "points"]) if "next-gameweek model" in summary.index else float("nan")
@@ -214,6 +208,123 @@ def main() -> None:
     if not beats:
         print("The model did not beat the repaired formula. The formula stays the default.")
         raise SystemExit(2)
+
+
+def walk_forward(panel: pd.DataFrame, weeks: Optional[list[int]] = None) -> pd.DataFrame:
+    """Refit every three gameweeks on rows strictly before the block. No shuffle."""
+    frame = panel[panel["n_hist"].notna() | panel["avail"].notna()].copy()
+    if weeks is None:
+        moments = sorted(moment for moment in frame["t"].unique() if int(moment) >= 202503 and int(moment) % 100 >= 3)
+    else:
+        moments = list(weeks)
+    columns = model_columns(frame)
+    pieces = []
+    for start in range(0, len(moments), 3):
+        block = moments[start:start + 3]
+        for season in sorted({int(moment) // 100 for moment in block}):
+            inside = [moment for moment in block if int(moment) // 100 == season]
+            train = frame[frame["t"] < inside[0]]
+            test = frame[frame["t"].isin(inside)]
+            if train.empty or test.empty:
+                continue
+            print(f"Fitting weeks {inside[0]}-{inside[-1]} on {len(train)} earlier rows", flush=True)
+            model = fit_regressor(train, columns)
+            pieces.append(test[["t", "element", "y"]].assign(pred=predict_frame(model, test)))
+    if not pieces:
+        return pd.DataFrame(columns=["t", "element", "y", "pred"])
+    return pd.concat(pieces, ignore_index=True)
+
+
+def price_tenths(cost: pd.Series) -> pd.Series:
+    """Core Insights stores millions; the solver and vaastav use tenths."""
+    values = pd.to_numeric(cost, errors="coerce")
+    return values.where(values > 30, values * 10)
+
+
+def best_squad(frame: pd.DataFrame, prediction: pd.Series, price: pd.Series, budget: float = 1000):
+    """Legal £100m squad. The objective is predicted points, with a small bench weight."""
+    import pulp
+
+    work = frame.copy()
+    work["p"] = np.asarray(prediction, dtype=float)
+    work["c"] = np.asarray(price, dtype=float)
+    kept = []
+    for position, count in ((1, 8), (2, 28), (3, 32), (4, 18)):
+        group = work[work["pos"] == position]
+        kept.append(group.nlargest(count, "p"))
+        kept.append(group[group["p"] > 0].nsmallest(5, "c"))
+        kept.append(group.nsmallest(5, "c"))
+    work = pd.concat(kept)
+    work = work[~work.index.duplicated()]
+    indexes = list(work.index)
+    points = work["p"].to_dict()
+    costs = work["c"].to_dict()
+    positions = work["pos"].to_dict()
+    clubs = work["team"].to_dict()
+    problem = pulp.LpProblem("squad", pulp.LpMaximize)
+    pick = pulp.LpVariable.dicts("x", indexes, cat="Binary")
+    start = pulp.LpVariable.dicts("y", indexes, cat="Binary")
+    captain = pulp.LpVariable.dicts("z", indexes, cat="Binary")
+    total = pulp.lpSum
+    problem += total(points[i] * (start[i] + captain[i] + 0.12 * (pick[i] - start[i])) for i in indexes)
+    problem += total(pick.values()) == 15
+    problem += total(start.values()) == 11
+    problem += total(captain.values()) == 1
+    problem += total(costs[i] * pick[i] for i in indexes) <= budget
+    for position, squad_n, low, high in ((1, 2, 1, 1), (2, 5, 3, 5), (3, 5, 2, 5), (4, 3, 1, 3)):
+        group = [i for i in indexes if positions[i] == position]
+        problem += total(pick[i] for i in group) == squad_n
+        problem += total(start[i] for i in group) >= low
+        problem += total(start[i] for i in group) <= high
+    for club in set(clubs.values()):
+        problem += total(pick[i] for i in indexes if clubs[i] == club) <= 3
+    for i in indexes:
+        problem += start[i] <= pick[i]
+        problem += captain[i] <= start[i]
+    problem.solve(pulp.PULP_CBC_CMD(msg=0, timeLimit=20, threads=1))
+    chosen = lambda variables: [i for i in indexes if variables[i].value() and variables[i].value() > 0.5]
+    squad, eleven, captains = chosen(pick), chosen(start), chosen(captain)
+    if len(squad) != 15 or len(eleven) != 11 or len(captains) != 1:
+        raise RuntimeError("solver did not return a legal squad")
+    return squad, eleven, captains[0]
+
+
+def squad_points(squad, eleven, captain, prediction, actual, minutes, position) -> float:
+    """Real points with automatic substitutions and the vice-captain rule."""
+    eleven = list(eleven)
+    bench = sorted(
+        [player for player in squad if player not in eleven],
+        key=lambda player: (position[player] == 1, -prediction.get(player, 0)),
+    )
+    limits = {1: (1, 1), 2: (3, 5), 3: (2, 5), 4: (1, 3)}
+    others = [player for player in eleven if player != captain]
+    vice = max(others, key=lambda player: prediction.get(player, 0)) if others else captain
+    for missing in [player for player in eleven if minutes.get(player, 0) == 0]:
+        for substitute in list(bench):
+            if minutes.get(substitute, 0) == 0:
+                continue
+            trial = [player for player in eleven if player != missing] + [substitute]
+            counts = {pos: sum(position[player] == pos for player in trial) for pos in limits}
+            if all(limits[pos][0] <= counts[pos] <= limits[pos][1] for pos in limits):
+                eleven = trial
+                bench.remove(substitute)
+                break
+    scorer = captain if minutes.get(captain, 0) > 0 else vice
+    return float(sum(actual.get(player, 0) for player in eleven) + actual.get(scorer, 0))
+
+
+def rank_correlation(predicted: pd.Series, actual: pd.Series) -> float:
+    paired = pd.DataFrame({"pred": predicted, "actual": actual}).dropna()
+    if len(paired) < 3 or paired["pred"].nunique() < 2 or paired["actual"].nunique() < 2:
+        return float("nan")
+    return float(paired["pred"].corr(paired["actual"], method="spearman"))
+
+
+def rmse(predicted: pd.Series, actual: pd.Series) -> float:
+    paired = pd.DataFrame({"pred": predicted, "actual": actual}).dropna()
+    if paired.empty:
+        return float("nan")
+    return float(np.sqrt(((paired["pred"] - paired["actual"]) ** 2).mean()))
 
 
 if __name__ == "__main__":

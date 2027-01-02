@@ -875,6 +875,19 @@ def prepare_players_enhanced(bootstrap: dict, team_strength: Dict) -> pd.DataFra
     return elements
 
 
+def _solver_columns(players: pd.DataFrame) -> pd.DataFrame:
+    """Columns the squad solver reads. The new path does not run feature engineering."""
+    out = players.copy()
+    if "form" in out.columns:
+        out["form_numeric"] = pd.to_numeric(out["form"], errors="coerce").fillna(0)
+    elif "form_numeric" not in out.columns:
+        out["form_numeric"] = 0.0
+    out["availability_score"] = AdvancedFeatureEngineer._calculate_availability(None, out)
+    if "proj_std" not in out.columns:
+        out["proj_std"] = 0.0
+    return out
+
+
 def run_ml_prediction(players_df: pd.DataFrame, 
                      feature_engineer: AdvancedFeatureEngineer,
                      horizon: int = 6,
@@ -882,17 +895,28 @@ def run_ml_prediction(players_df: pd.DataFrame,
                      gameweeks: int) -> pd.DataFrame:
     """Rank with the next-gameweek model when the replay says it wins.
 
-    Those predictions are not multiplied by the hand-set star weights. If the
-    history cache is missing, or the replay has not preferred the model, the
-    repaired ensemble path below still runs.
+    Those predictions are not multiplied by the hand-set star weights. A missing
+    history cache, a failed download, or a replay that has not preferred the
+    model falls back to the ensemble below, which still applies those weights.
+    The printed line says which ranking was used.
     """
     import fpl_nextgw
 
     if fpl_nextgw.model_is_default():
-        ranked = fpl_nextgw.project_current(players_df, horizon)
+        reason = "the history cache is incomplete"
+        ranked = None
+        try:
+            fpl_nextgw.ensure_cache()
+            ranked = fpl_nextgw.project_current(players_df, horizon)
+        except Exception as exc:
+            reason = f"the next-gameweek model failed ({type(exc).__name__})"
+            ranked = None
         if ranked is not None:
             print("Next-gameweek model ranked the squad. Hand-set multipliers were not applied.")
-            return ranked
+            return _solver_columns(ranked)
+        print(f"Using the ensemble with hand-set multipliers, because {reason}.")
+    else:
+        print("Using the ensemble with hand-set multipliers, because the replay has not preferred the next-gameweek model.")
 
     # Engineer features
     print("Engineering features...")

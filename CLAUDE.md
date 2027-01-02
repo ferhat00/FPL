@@ -41,7 +41,9 @@ This repository contains a Fantasy Premier League (FPL) squad optimizer that has
 /home/user/FPL/
 ├── fpl_optimizer.py              # v1: Basic optimizer (548 lines)
 ├── fpl_optimizer_v2.py            # v2: ML-enhanced (909 lines)
-├── fpl_optimizer_v3.py            # v3: Advanced ML + premium bias (1,114 lines)
+├── fpl_optimizer_v3.py            # v3: ranks with the next-gameweek model when the replay prefers it
+├── fpl_nextgw.py                  # next-gameweek LightGBM model and the live ranking
+├── scripts/replay_nextgw.py       # walk-forward replay against the repaired formula
 ├── fpl-lightgbm.ipynb             # Interactive Jupyter notebook (23 cells)
 │
 ├── fpl_real_data.parquet          # Cached FPL data (54KB)
@@ -73,7 +75,9 @@ This repository contains a Fantasy Premier League (FPL) squad optimizer that has
 |------|-------|---------|--------|
 | `fpl_optimizer.py` | 548 | Basic optimizer with simple projections | Stable |
 | `fpl_optimizer_v2.py` | 909 | ML-enhanced with feature engineering | Stable |
-| `fpl_optimizer_v3.py` | 1,114 | Advanced ML with premium player bias | **Current** |
+| `fpl_optimizer_v3.py` | — | Ranks with the next-gameweek model, or the ensemble if that model is unavailable | **Current** |
+| `fpl_nextgw.py` | — | Next-gameweek LightGBM model | **Current** |
+| `scripts/replay_nextgw.py` | — | Walk-forward replay | **Current** |
 | `fpl-lightgbm.ipynb` | 23 cells | Interactive transfer recommendations | Active |
 
 ---
@@ -887,6 +891,8 @@ prob += pulp.lpSum(transfers_out) <= max_transfers
 4. Update premium player list if needed
 5. Review new FPL rules (check official site)
 6. Run full optimization to retrain models
+7. In `fpl_nextgw.py`, set `CURRENT_SEASON` and add the finished season to `VAASTAV_SEASONS` and `CORE_SEASONS`
+8. Replay with `python scripts/replay_nextgw.py --refresh` before treating the new season's model as the default
 
 ### Task 7: Analyze Feature Importance
 

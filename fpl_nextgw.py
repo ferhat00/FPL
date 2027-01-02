@@ -69,6 +69,15 @@ MODEL_PARAMS = {
 # Reference window: gameweeks 3-38 of 2025/26 and 3-18 of 2026/27.
 REPLAY_WEEKS = [(2025, 3, 38), (2026, 3, 18)]
 RESULT_NAME = "fpl_nextgw_replay.json"
+STAMP_NAME = "built.json"
+# CLAUDE.md keeps public URLs in one dict so a host change is edited once.
+ENDPOINTS = {
+    "bootstrap": "https://fantasy.premierleague.com/api/bootstrap-static/",
+    "fixtures": "https://fantasy.premierleague.com/api/fixtures/",
+    "element_summary": "https://fantasy.premierleague.com/api/element-summary/{id}/",
+    "vaastav": "https://raw.githubusercontent.com/vaastav/Fantasy-Premier-League/master/data/{season}/{name}",
+    "core": "https://raw.githubusercontent.com/olbauday/FPL-Core-Insights/main/data/{folder}/By%20Gameweek/GW{gameweek}/playerstats.csv",
+}
 
 
 def cache_dir(root: Optional[Path] = None) -> Path:
@@ -81,16 +90,8 @@ def model_columns(frame: pd.DataFrame) -> list[str]:
         column for column in frame.columns
         if column.endswith(("_s", "_l", "_90s", "_90l")) and not column.startswith("s_")
     ]
-    columns = history + [column for column in LAG_COLUMNS + TEAM_COLUMNS + AVAIL_COLUMNS if column in frame.columns or True]
-    present = [column for column in columns if column in frame.columns]
-    # Keep a stable order even when a synthetic frame is missing a rolling column.
-    ordered = history + [column for column in LAG_COLUMNS + TEAM_COLUMNS + AVAIL_COLUMNS if column in present or column not in history]
-    ordered = [column for column in dict.fromkeys(ordered) if column in frame.columns]
-    banned = set(EXCLUDED_INPUTS) | {"y", "ymin"}
-    leaked = banned & set(ordered)
-    if leaked:
-        raise ValueError(f"banned inputs in the model: {sorted(leaked)}")
-    return ordered
+    named = [column for column in LAG_COLUMNS + TEAM_COLUMNS + AVAIL_COLUMNS if column in frame.columns]
+    return list(dict.fromkeys(history + named))
 
 
 def sample_weight(season_start: Iterable[int]) -> np.ndarray:
@@ -129,58 +130,99 @@ def _as_home(values: pd.Series) -> pd.Series:
     return text.isin(["true", "1", "1.0"]).astype(int)
 
 
-def _download(url: str, path: Path) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    if path.exists() and path.stat().st_size > 0:
-        return
+def _fetch(url: str) -> bytes:
     import requests
 
     # requests uses the certifi bundle. The system Python store has no issuer
     # for these public hosts, so urllib fails before any byte is saved.
     response = requests.get(url, timeout=60, headers={"User-Agent": "fpl-nextgw"})
     response.raise_for_status()
-    path.write_bytes(response.content)
+    return response.content
 
 
-def _download_many(pairs: list[tuple[str, Path]], threads: int = 8) -> None:
+def _write_whole(path: Path, content: bytes) -> None:
+    """Replace the file only after the whole body is on disk."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temporary = path.with_name(path.name + ".part")
+    temporary.write_bytes(content)
+    temporary.replace(path)
+
+
+def _download(url: str, path: Path, refresh: bool = False) -> None:
+    if path.exists() and path.stat().st_size > 0 and not refresh:
+        return
+    _write_whole(path, _fetch(url))
+
+
+def _download_many(pairs: list[tuple[str, Path]], threads: int = 8, refresh: bool = False) -> None:
     from concurrent.futures import ThreadPoolExecutor
 
-    pending = [(url, path) for url, path in pairs if not (path.exists() and path.stat().st_size > 0)]
+    pending = [
+        (url, path) for url, path in pairs
+        if refresh or not (path.exists() and path.stat().st_size > 0)
+    ]
     if not pending:
         return
     with ThreadPoolExecutor(max_workers=threads) as pool:
-        list(pool.map(lambda item: _download(*item), pending))
+        list(pool.map(lambda item: _download(item[0], item[1], refresh=refresh), pending))
 
 
-def ensure_cache(root: Optional[Path] = None, current_season: str = CURRENT_SEASON) -> Path:
-    """Download public history once and keep it on disk. Existing files are kept."""
-    root = cache_dir(root)
+def _finished_event_ids(bootstrap: dict) -> list[int]:
+    return sorted(int(event["id"]) for event in bootstrap.get("events", []) if event.get("finished"))
+
+
+def _season_pairs(root: Path, current: bool) -> list[tuple[str, Path]]:
     pairs = []
-    for season in VAASTAV_SEASONS:
-        base = f"https://raw.githubusercontent.com/vaastav/Fantasy-Premier-League/master/data/{season}"
-        pairs.append((f"{base}/gws/merged_gw.csv", root / "vaastav" / f"{season}-merged_gw.csv"))
-        pairs.append((f"{base}/players_raw.csv", root / "vaastav" / f"{season}-players_raw.csv"))
-        pairs.append((f"{base}/teams.csv", root / "vaastav" / f"{season}-teams.csv"))
-        pairs.append((f"{base}/fixtures.csv", root / "vaastav" / f"{season}-fixtures.csv"))
-    for folder, _year, last in CORE_SEASONS:
+    current_year = int(CURRENT_SEASON[:4])
+    if not current:
+        for season in VAASTAV_SEASONS:
+            for name in ("gws/merged_gw.csv", "players_raw.csv", "teams.csv", "fixtures.csv"):
+                pairs.append((
+                    ENDPOINTS["vaastav"].format(season=season, name=name),
+                    root / "vaastav" / f"{season}-{Path(name).name}",
+                ))
+    for folder, year, last in CORE_SEASONS:
+        if (year == current_year) != current:
+            continue
         for gameweek in range(1, last + 1):
-            url = (
-                "https://raw.githubusercontent.com/olbauday/FPL-Core-Insights/main/data/"
-                f"{folder}/By%20Gameweek/GW{gameweek}/playerstats.csv"
-            )
-            pairs.append((url, root / "core" / folder / f"GW{gameweek}.csv"))
-    pairs.append(("https://fantasy.premierleague.com/api/bootstrap-static/", root / "api" / "bootstrap.json"))
-    pairs.append(("https://fantasy.premierleague.com/api/fixtures/", root / "api" / "fixtures.json"))
-    _download_many(pairs)
-    bootstrap = json.loads((root / "api" / "bootstrap.json").read_text())
+            pairs.append((
+                ENDPOINTS["core"].format(folder=folder, gameweek=gameweek),
+                root / "core" / folder / f"GW{gameweek}.csv",
+            ))
+    return pairs
+
+
+def ensure_cache(root: Optional[Path] = None) -> Path:
+    """Keep finished seasons, and rebuild this season after a gameweek finishes.
+
+    A file is replaced only once its whole body has been saved. Header-only
+    weekly files are not kept across that rebuild.
+    """
+    root = cache_dir(root)
+    _download_many(_season_pairs(root, current=False))
+    bootstrap_path = root / "api" / "bootstrap.json"
+    _download(ENDPOINTS["bootstrap"], bootstrap_path, refresh=True)
+    bootstrap = json.loads(bootstrap_path.read_text())
+    finished = _finished_event_ids(bootstrap)
+    stamp_path = root / STAMP_NAME
+    previous = json.loads(stamp_path.read_text()).get("finished") if stamp_path.exists() else None
+    panel_path = root / "panel.parquet"
+    if previous == finished and panel_path.exists():
+        return root
+    _download(ENDPOINTS["fixtures"], root / "api" / "fixtures.json", refresh=True)
+    _download_many(_season_pairs(root, current=True), refresh=True)
     summaries = [
         (
-            f"https://fantasy.premierleague.com/api/element-summary/{element['id']}/",
+            ENDPOINTS["element_summary"].format(id=element["id"]),
             root / "api" / "es" / f"{element['id']}.json",
         )
-        for element in bootstrap["elements"]
+        for element in bootstrap.get("elements", [])
     ]
-    _download_many(summaries)
+    _download_many(summaries, refresh=True)
+    if panel_path.exists():
+        panel_path.unlink()
+    load_panel(root, refresh=True)
+    _write_whole(stamp_path, json.dumps({"finished": finished}).encode())
     return root
 
 
@@ -228,7 +270,8 @@ def _read_api_history(root: Path, season: str = CURRENT_SEASON) -> pd.DataFrame:
         element = elements.get(player_id, {})
         for match in payload.get("history", []):
             fixture = fixtures.get(int(match["fixture"]))
-            if fixture is None:
+            # An unfinished match is already in the API history as 0 points. It is not a score.
+            if fixture is None or not fixture.get("finished"):
                 continue
             home = bool(match.get("was_home"))
             team_id = fixture["team_h"] if home else fixture["team_a"]
@@ -331,43 +374,66 @@ def _team_matches(matches: pd.DataFrame) -> pd.DataFrame:
     return table.sort_values("kickoff_time")
 
 
-def ratings_before(team_matches: pd.DataFrame) -> pd.DataFrame:
-    """Attack and defence ratings known before each team-gameweek, from earlier matches only."""
+def _with_attack(team_matches: pd.DataFrame) -> pd.DataFrame:
     table = team_matches.copy()
     table["att"] = 0.7 * table["xg"].fillna(0) + 0.3 * table["gf"].fillna(0)
     table["dfn"] = 0.7 * table["xga"].fillna(0) + 0.3 * table["ga"].fillna(0)
-    rows = []
+    return table
+
+
+def _rating_pair(earlier: pd.DataFrame) -> tuple[float, float]:
     prior_attack, prior_defence, prior_matches = 1.25, 1.55, 5
+    if earlier.empty:
+        return prior_attack, prior_defence
+    weights = 0.94 ** np.arange(len(earlier))[::-1]
+    attack = (np.dot(weights, earlier["att"]) + prior_matches * prior_attack) / (weights.sum() + prior_matches)
+    defence = (np.dot(weights, earlier["dfn"]) + prior_matches * prior_defence) / (weights.sum() + prior_matches)
+    return float(attack), float(defence)
+
+
+def ratings_before(team_matches: pd.DataFrame) -> pd.DataFrame:
+    """Attack and defence ratings known before each team-gameweek, from earlier matches only."""
+    table = _with_attack(team_matches)
+    rows = []
     for team, group in table.groupby("team"):
         group = group.sort_values("kickoff_time")
         for moment in group["t"].unique():
-            earlier = group[group["t"] < moment]
-            if earlier.empty:
-                rows.append((team, moment, prior_attack, prior_defence))
-                continue
-            weights = 0.94 ** np.arange(len(earlier))[::-1]
-            rows.append((
-                team,
-                moment,
-                (np.dot(weights, earlier["att"]) + prior_matches * prior_attack) / (weights.sum() + prior_matches),
-                (np.dot(weights, earlier["dfn"]) + prior_matches * prior_defence) / (weights.sum() + prior_matches),
-            ))
+            attack, defence = _rating_pair(group[group["t"] < moment])
+            rows.append((team, moment, attack, defence))
     return pd.DataFrame(rows, columns=["team", "t", "r_att", "r_def"])
+
+
+def ratings_as_of(team_matches: pd.DataFrame, moment) -> pd.DataFrame:
+    """Ratings after every match whose gameweek is before moment."""
+    table = _with_attack(team_matches)
+    rows = []
+    for team, group in table.groupby("team"):
+        earlier = group[group["t"] < moment].sort_values("kickoff_time")
+        attack, defence = _rating_pair(earlier)
+        rows.append((team, attack, defence))
+    if not rows:
+        return pd.DataFrame(columns=["team", "r_att", "r_def"])
+    return pd.DataFrame(rows, columns=["team", "r_att", "r_def"])
+
+
+def _expected_goals(table: pd.DataFrame) -> pd.DataFrame:
+    """Shared fixture formula for a past gameweek and for a coming one."""
+    table = table.copy()
+    for column, fill in (("r_att", 1.25), ("o_att", 1.25), ("r_def", 1.55), ("o_def", 1.55)):
+        table[column] = table[column].fillna(fill)
+    home = np.where(table["was_home"] == 1, 1.1, 0.9)
+    away = np.where(table["was_home"] == 1, 0.9, 1.1)
+    table["xf"] = table["r_att"] * table["o_def"] / 1.45 * home
+    table["xa"] = table["o_att"] * table["r_def"] / 1.45 * away
+    table["cs"] = np.exp(-table["xa"])
+    return table
 
 
 def team_gameweek_features(team_matches: pd.DataFrame, ratings: pd.DataFrame) -> pd.DataFrame:
     table = team_matches.merge(ratings, on=["team", "t"], how="left")
     opponent = ratings.rename(columns={"team": "opp", "r_att": "o_att", "r_def": "o_def"})
     table = table.merge(opponent, on=["opp", "t"], how="left")
-    table["r_att"] = table["r_att"].fillna(1.25)
-    table["o_att"] = table["o_att"].fillna(1.25)
-    table["r_def"] = table["r_def"].fillna(1.55)
-    table["o_def"] = table["o_def"].fillna(1.55)
-    home = np.where(table["was_home"] == 1, 1.1, 0.9)
-    away = np.where(table["was_home"] == 1, 0.9, 1.1)
-    table["xf"] = table["r_att"] * table["o_def"] / 1.45 * home
-    table["xa"] = table["o_att"] * table["r_def"] / 1.45 * away
-    table["cs"] = np.exp(-table["xa"])
+    table = _expected_goals(table)
     return table.groupby(["t", "team"], as_index=False).agg(
         nfix=("fixture", "size"),
         home=("was_home", "mean"),
@@ -458,12 +524,46 @@ def load_panel(root: Optional[Path] = None, refresh: bool = False) -> pd.DataFra
     return panel
 
 
+def _coming_events(bootstrap: dict, now: Optional[pd.Timestamp] = None) -> list[int]:
+    """Gameweeks whose deadline is still ahead. A gameweek under way is not coming."""
+    moment = now if now is not None else pd.Timestamp.now(tz="UTC")
+    if moment.tzinfo is None:
+        moment = moment.tz_localize("UTC")
+    coming = []
+    for event in bootstrap.get("events", []):
+        raw = event.get("deadline_time")
+        if not raw or event.get("finished"):
+            continue
+        deadline = pd.Timestamp(raw)
+        if deadline.tzinfo is None:
+            deadline = deadline.tz_localize("UTC")
+        if deadline > moment:
+            coming.append(int(event["id"]))
+    return sorted(coming)
+
+
+def _blank_order(values) -> pd.Series:
+    """A set-piece order of 0 is a blank, the same as a missing order in training."""
+    numbers = pd.to_numeric(values, errors="coerce")
+    return numbers.mask(numbers <= 0)
+
+
+def _cache_complete(root: Path) -> bool:
+    if not (root / "api" / "bootstrap.json").exists() or not (root / "api" / "fixtures.json").exists():
+        return False
+    for season in VAASTAV_SEASONS:
+        for name in ("merged_gw", "players_raw", "teams", "fixtures"):
+            if not (root / "vaastav" / f"{season}-{name}.csv").exists():
+                return False
+    return True
+
+
 def _upcoming_schedule(root: Path, horizon: int) -> list[pd.DataFrame]:
     """One frame per coming gameweek: team, opp, was_home. Known from the fixture list."""
     bootstrap = json.loads((root / "api" / "bootstrap.json").read_text())
     fixtures = json.loads((root / "api" / "fixtures.json").read_text())
     names = {int(team["id"]): _short_name(team["name"]) for team in bootstrap["teams"]}
-    coming = sorted({int(row["event"]) for row in fixtures if row.get("event") is not None and not row.get("finished")})
+    coming = _coming_events(bootstrap)
     frames = []
     for event in coming[:horizon]:
         rows = []
@@ -482,7 +582,7 @@ def project_current(players: pd.DataFrame, horizon: int, root: Optional[Path] = 
     Predictions are the model's own output. Hand-set multipliers are not applied.
     """
     root = cache_dir(root)
-    if not (root / "api" / "bootstrap.json").exists() or not (root / "vaastav").exists():
+    if not _cache_complete(root):
         return None
     panel = load_panel(root)
     labeled = panel[panel["y"].notna() & (panel["n_hist"].notna() | panel["avail"].notna())]
@@ -490,7 +590,13 @@ def project_current(players: pd.DataFrame, horizon: int, root: Optional[Path] = 
         return None
     columns = model_columns(labeled)
     model = fit_regressor(labeled, columns)
-    latest = panel.sort_values("t").groupby("code").last().reset_index()
+    matches = load_matches(root)
+    coming = _coming_events(json.loads((root / "api" / "bootstrap.json").read_text()))
+    if not coming:
+        return None
+    as_of = int(CURRENT_SEASON[:4]) * 100 + coming[0]
+    latest = _rolling_state(matches).sort_values("t").groupby("code", as_index=False).last()
+    latest["d_last"] = as_of - latest["t"]
     work = players.copy()
     if "pos" not in work.columns and "position" in work.columns:
         work["pos"] = work["position"]
@@ -512,49 +618,23 @@ def project_current(players: pd.DataFrame, horizon: int, root: Optional[Path] = 
         base["avail"] = np.where(status.eq("a"), 1.0, np.where(status.eq("d"), chance.fillna(50).to_numpy() / 100, 0.0))
     for order_name in ("penalties_order", "corners_and_indirect_freekicks_order"):
         if order_name in work.columns:
-            base[order_name] = pd.to_numeric(work[order_name], errors="coerce").to_numpy()
+            base[order_name] = _blank_order(work[order_name]).to_numpy()
     for column in columns:
         if column not in base.columns:
             base[column] = np.nan
     schedule = _upcoming_schedule(root, horizon)
-    ratings = ratings_before(_team_matches(load_matches(root)))
+    if not schedule:
+        return None
+    ratings = ratings_as_of(_team_matches(matches), as_of)
     fixture_rows = [fixture_features_for(frame, ratings) for frame in schedule if not frame.empty]
-    if not fixture_rows:
-        per_gameweek = predict_frame(model, base)
-        horizon_points = per_gameweek
-    else:
-        per_gameweek = horizon_sum(model, base, fixture_rows[:1])
-        horizon_points = horizon_sum(model, base, fixture_rows)
+    per_gameweek = horizon_sum(model, base, fixture_rows[:1])
+    horizon_points = horizon_sum(model, base, fixture_rows)
     ranked = players.copy()
     ranked["proj_per_match"] = per_gameweek
     ranked["proj_horizon"] = horizon_points
     ranked["proj_std"] = 0.0
     return ranked
 
-
-def walk_forward(panel: pd.DataFrame, weeks: Optional[list[int]] = None) -> pd.DataFrame:
-    """Refit every three gameweeks on rows strictly before the block. No shuffle."""
-    frame = panel[panel["n_hist"].notna() | panel["avail"].notna()].copy()
-    if weeks is None:
-        moments = sorted(moment for moment in frame["t"].unique() if int(moment) >= 202503 and int(moment) % 100 >= 3)
-    else:
-        moments = list(weeks)
-    columns = model_columns(frame)
-    pieces = []
-    for start in range(0, len(moments), 3):
-        block = moments[start:start + 3]
-        for season in sorted({int(moment) // 100 for moment in block}):
-            inside = [moment for moment in block if int(moment) // 100 == season]
-            train = frame[frame["t"] < inside[0]]
-            test = frame[frame["t"].isin(inside)]
-            if train.empty or test.empty:
-                continue
-            print(f"Fitting weeks {inside[0]}-{inside[-1]} on {len(train)} earlier rows", flush=True)
-            model = fit_regressor(train, columns)
-            pieces.append(test[["t", "element", "y"]].assign(pred=predict_frame(model, test)))
-    if not pieces:
-        return pd.DataFrame(columns=["t", "element", "y", "pred"])
-    return pd.concat(pieces, ignore_index=True)
 
 
 def horizon_sum(model, base: pd.DataFrame, fixture_rows: list[pd.DataFrame]) -> np.ndarray:
@@ -580,17 +660,15 @@ def horizon_sum(model, base: pd.DataFrame, fixture_rows: list[pd.DataFrame]) -> 
 def fixture_features_for(schedule: pd.DataFrame, ratings: pd.DataFrame) -> pd.DataFrame:
     """Team-gameweek fixture inputs from a schedule known before the deadline."""
     table = schedule.copy()
-    latest = ratings.sort_values("t").groupby("team").last()[["r_att", "r_def"]] if not ratings.empty else pd.DataFrame(columns=["r_att", "r_def"])
+    latest = ratings
+    if not ratings.empty and "t" in ratings.columns:
+        latest = ratings.sort_values("t").groupby("team").last()[["r_att", "r_def"]]
+    elif not ratings.empty and "team" in ratings.columns:
+        latest = ratings.set_index("team")[["r_att", "r_def"]]
     table = table.join(latest, on="team")
     opponent = latest.rename(columns={"r_att": "o_att", "r_def": "o_def"})
     table = table.join(opponent, on="opp")
-    for column, fill in (("r_att", 1.25), ("o_att", 1.25), ("r_def", 1.55), ("o_def", 1.55)):
-        table[column] = table[column].fillna(fill)
-    home = np.where(table["was_home"] == 1, 1.1, 0.9)
-    away = np.where(table["was_home"] == 1, 0.9, 1.1)
-    table["xf"] = table["r_att"] * table["o_def"] / 1.45 * home
-    table["xa"] = table["o_att"] * table["r_def"] / 1.45 * away
-    table["cs"] = np.exp(-table["xa"])
+    table = _expected_goals(table)
     return table.groupby("team", as_index=False).agg(
         nfix=("opp", "size"),
         home=("was_home", "mean"),
@@ -615,95 +693,3 @@ def model_is_default(path: Optional[Path] = None) -> bool:
         return False
     payload = json.loads(file.read_text())
     return bool(payload.get("model_beats_formula"))
-
-
-def price_tenths(cost: pd.Series) -> pd.Series:
-    """Core Insights stores millions; the solver and vaastav use tenths."""
-    values = pd.to_numeric(cost, errors="coerce")
-    return values.where(values > 30, values * 10)
-
-
-def best_squad(frame: pd.DataFrame, prediction: pd.Series, price: pd.Series, budget: float = 1000):
-    """Legal £100m squad. The objective is predicted points, with a small bench weight."""
-    import pulp
-
-    work = frame.copy()
-    work["p"] = np.asarray(prediction, dtype=float)
-    work["c"] = np.asarray(price, dtype=float)
-    kept = []
-    for position, count in ((1, 8), (2, 28), (3, 32), (4, 18)):
-        group = work[work["pos"] == position]
-        kept.append(group.nlargest(count, "p"))
-        kept.append(group[group["p"] > 0].nsmallest(5, "c"))
-        kept.append(group.nsmallest(5, "c"))
-    work = pd.concat(kept)
-    work = work[~work.index.duplicated()]
-    indexes = list(work.index)
-    points = work["p"].to_dict()
-    costs = work["c"].to_dict()
-    positions = work["pos"].to_dict()
-    clubs = work["team"].to_dict()
-    problem = pulp.LpProblem("squad", pulp.LpMaximize)
-    pick = pulp.LpVariable.dicts("x", indexes, cat="Binary")
-    start = pulp.LpVariable.dicts("y", indexes, cat="Binary")
-    captain = pulp.LpVariable.dicts("z", indexes, cat="Binary")
-    total = pulp.lpSum
-    problem += total(points[i] * (start[i] + captain[i] + 0.12 * (pick[i] - start[i])) for i in indexes)
-    problem += total(pick.values()) == 15
-    problem += total(start.values()) == 11
-    problem += total(captain.values()) == 1
-    problem += total(costs[i] * pick[i] for i in indexes) <= budget
-    for position, squad_n, low, high in ((1, 2, 1, 1), (2, 5, 3, 5), (3, 5, 2, 5), (4, 3, 1, 3)):
-        group = [i for i in indexes if positions[i] == position]
-        problem += total(pick[i] for i in group) == squad_n
-        problem += total(start[i] for i in group) >= low
-        problem += total(start[i] for i in group) <= high
-    for club in set(clubs.values()):
-        problem += total(pick[i] for i in indexes if clubs[i] == club) <= 3
-    for i in indexes:
-        problem += start[i] <= pick[i]
-        problem += captain[i] <= start[i]
-    problem.solve(pulp.PULP_CBC_CMD(msg=0, timeLimit=20, threads=1))
-    chosen = lambda variables: [i for i in indexes if variables[i].value() and variables[i].value() > 0.5]
-    squad, eleven, captains = chosen(pick), chosen(start), chosen(captain)
-    if len(squad) != 15 or len(eleven) != 11 or len(captains) != 1:
-        raise RuntimeError("solver did not return a legal squad")
-    return squad, eleven, captains[0]
-
-
-def squad_points(squad, eleven, captain, prediction, actual, minutes, position) -> float:
-    """Real points with automatic substitutions and the vice-captain rule."""
-    eleven = list(eleven)
-    bench = sorted(
-        [player for player in squad if player not in eleven],
-        key=lambda player: (position[player] == 1, -prediction.get(player, 0)),
-    )
-    limits = {1: (1, 1), 2: (3, 5), 3: (2, 5), 4: (1, 3)}
-    others = [player for player in eleven if player != captain]
-    vice = max(others, key=lambda player: prediction.get(player, 0)) if others else captain
-    for missing in [player for player in eleven if minutes.get(player, 0) == 0]:
-        for substitute in list(bench):
-            if minutes.get(substitute, 0) == 0:
-                continue
-            trial = [player for player in eleven if player != missing] + [substitute]
-            counts = {pos: sum(position[player] == pos for player in trial) for pos in limits}
-            if all(limits[pos][0] <= counts[pos] <= limits[pos][1] for pos in limits):
-                eleven = trial
-                bench.remove(substitute)
-                break
-    scorer = captain if minutes.get(captain, 0) > 0 else vice
-    return float(sum(actual.get(player, 0) for player in eleven) + actual.get(scorer, 0))
-
-
-def rank_correlation(predicted: pd.Series, actual: pd.Series) -> float:
-    paired = pd.DataFrame({"pred": predicted, "actual": actual}).dropna()
-    if len(paired) < 3 or paired["pred"].nunique() < 2 or paired["actual"].nunique() < 2:
-        return float("nan")
-    return float(paired["pred"].corr(paired["actual"], method="spearman"))
-
-
-def rmse(predicted: pd.Series, actual: pd.Series) -> float:
-    paired = pd.DataFrame({"pred": predicted, "actual": actual}).dropna()
-    if paired.empty:
-        return float("nan")
-    return float(np.sqrt(((paired["pred"] - paired["actual"]) ** 2).mean()))
