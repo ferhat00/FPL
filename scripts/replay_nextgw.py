@@ -23,6 +23,9 @@ sys.path.insert(0, str(ROOT))
 
 import fpl_nextgw as ng  # noqa: E402
 
+# The saved comparison uses this share. Version 3 starts at 0 unless asked otherwise.
+REPLAY_RISK = 0.3
+
 
 def _notebook_namespace():
     notebook = json.loads((ROOT / "fpl-lightgbm.ipynb").read_text())
@@ -285,7 +288,7 @@ def main() -> None:
     print("No penalty")
     print(plain.round(3).to_string())
     penalised = _mean_scores(panel, rankings, use_spread=True)
-    print(f"Risk {ng.DEFAULT_RISK}")
+    print(f"Risk {REPLAY_RISK}")
     print(penalised.round(3).to_string())
     model_points = _mean_value(plain, "next-gameweek model", "points")
     formula_points = _mean_value(plain, "repaired formula", "points")
@@ -310,7 +313,7 @@ def main() -> None:
         "model_risk_points": risk_points,
         "formula_risk_points": risk_formula,
         "ep_next_risk_points": _mean_value(penalised, "ep_next", "points"),
-        "risk_factor": ng.DEFAULT_RISK,
+        "risk_factor": REPLAY_RISK,
         "model_beats_formula": beats,
     }
     out = ROOT / ng.RESULT_NAME
@@ -349,8 +352,8 @@ def price_tenths(cost: pd.Series) -> pd.Series:
     return values.where(values > 30, values * 10)
 
 
-def best_squad(frame: pd.DataFrame, prediction: pd.Series, price: pd.Series, budget: float = 1000, spread: pd.Series | None = None, risk_factor: float = ng.DEFAULT_RISK):
-    """Legal £100m squad. A passed spread subtracts the same risk share version 3 uses."""
+def best_squad(frame: pd.DataFrame, prediction: pd.Series, price: pd.Series, budget: float = 1000, spread: pd.Series | None = None, risk_factor: float = REPLAY_RISK):
+    """Legal £100m squad. A passed spread subtracts the given share with version 3's formula."""
     import pulp
 
     work = frame.copy()

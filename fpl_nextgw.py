@@ -52,7 +52,6 @@ TEAM_COLUMNS = ["nfix", "home", "r_att", "r_def", "o_att", "o_def", "xf", "xa", 
 AVAIL_COLUMNS = ["avail", "penalties_order", "corners_and_indirect_freekicks_order"]
 # Seasons starting before 2024/25 are half weight. 2024/25 on is full weight.
 FULL_WEIGHT_FROM = 2024
-DEFAULT_RISK = 0.3
 MODEL_PARAMS = {
     "n_estimators": 350,
     "learning_rate": 0.03,
@@ -111,7 +110,7 @@ def _ordered_player_weeks(frame: pd.DataFrame) -> pd.DataFrame:
     return frame.sort_values(keys, kind="mergesort")
 
 
-def risk_adjusted(points, spread, risk_factor: float = DEFAULT_RISK):
+def risk_adjusted(points, spread, risk_factor: float):
     """Points minus a share of the spread. The same formula the squad solver uses."""
     return np.asarray(points, dtype=float) * (1.0 - risk_factor) - np.asarray(spread, dtype=float) * risk_factor
 
