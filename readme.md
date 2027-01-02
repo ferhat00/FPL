@@ -54,6 +54,19 @@ deactivate
 
 ---
 
+## Next-gameweek model
+
+Version 3 and the notebook can rank players with a LightGBM model trained on points in the next gameweek. It uses only what was known before that deadline, including recent points. It does not use bookmaker odds, FPL's own expected points, or the old hand-set star multipliers.
+
+History is downloaded once into `cache/nextgw` (not part of the repository) from the FPL API, [vaastav/Fantasy-Premier-League](https://github.com/vaastav/Fantasy-Premier-League) from 2022/23, and [olbauday/FPL-Core-Insights](https://github.com/olbauday/FPL-Core-Insights).
+
+```bash
+python scripts/replay_nextgw.py
+python fpl_optimizer_v3.py --horizon 6 --budget 100.0
+```
+
+The replay walks forward in time. It reports points from a legal £100m squad with automatic substitutions, plus rank correlation and RMSE, against the repaired formula and FPL's expected points. The model is the default only when that replay scores it above the repaired formula.
+
 ## What the optimizer does
 - Downloads current **player list, prices, positions, statuses**, and **fixture difficulty**.
 - Optionally fetches each player’s **last-season** summary for points-per-90.

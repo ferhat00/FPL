@@ -880,7 +880,19 @@ def run_ml_prediction(players_df: pd.DataFrame,
                      horizon: int = 6,
                      *,
                      gameweeks: int) -> pd.DataFrame:
-    """Run ML ensemble prediction pipeline."""
+    """Rank with the next-gameweek model when the replay says it wins.
+
+    Those predictions are not multiplied by the hand-set star weights. If the
+    history cache is missing, or the replay has not preferred the model, the
+    repaired ensemble path below still runs.
+    """
+    import fpl_nextgw
+
+    if fpl_nextgw.model_is_default():
+        ranked = fpl_nextgw.project_current(players_df, horizon)
+        if ranked is not None:
+            print("Next-gameweek model ranked the squad. Hand-set multipliers were not applied.")
+            return ranked
 
     # Engineer features
     print("Engineering features...")
