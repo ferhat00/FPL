@@ -615,3 +615,64 @@ def test_automatic_substitution_scores_the_player_who_played():
     scored = replay_nextgw.squad_points(eleven + [12], eleven, 5, prediction, actual, minutes, position)
     # Eleven after the sub is 13, plus the vice-captain's 1 because the captain did not play.
     assert scored == pytest.approx(14.0)
+
+
+def test_error_spread_uses_only_earlier_weeks():
+    # Residuals are 1, 3, then 100. The third week's spread is the std of the first two.
+    frame = pd.DataFrame({
+        "t": [1, 2, 3],
+        "element": [7, 7, 7],
+        "y": [1.0, 3.0, 100.0],
+        "pred": [0.0, 0.0, 0.0],
+        "pos": [4, 4, 4],
+    })
+    spread = ng.error_spread(frame)
+    assert pd.isna(spread.iloc[0])
+    assert pd.isna(spread.iloc[1])
+    assert float(spread.iloc[2]) == pytest.approx(float(np.std([1.0, 3.0], ddof=1)))
+
+
+def test_risk_factor_prefers_the_lower_past_error():
+    rows = []
+    element = 1
+    for position, count in ((1, 2), (2, 5), (3, 5), (4, 3)):
+        for _ in range(count):
+            rows.append({"element": element, "pos": position, "team": f"T{element}"})
+            element += 1
+    frame = pd.DataFrame(rows).set_index("element")
+    prediction = pd.Series(1.0, index=frame.index)
+    prediction.loc[14] = 10.0
+    prediction.loc[15] = 10.0
+    price = pd.Series(40.0, index=frame.index)
+    low = pd.Series(1.0, index=frame.index)
+    low.loc[15] = 20.0
+    high = low.copy()
+    high.loc[14] = 20.0
+    high.loc[15] = 1.0
+    _, _, captain_low = replay_nextgw.best_squad(frame, prediction, price, spread=low, risk_factor=0.5)
+    _, _, captain_high = replay_nextgw.best_squad(frame, prediction, price, spread=high, risk_factor=0.5)
+    assert captain_low == 14
+    assert captain_high == 15
+
+
+def test_live_spread_scales_past_error_by_horizon(tmp_path, monkeypatch):
+    _install_cache(tmp_path)
+
+    class _One:
+        _fpl_columns = ["pos"]
+
+        def predict(self, frame):
+            return np.ones(len(frame))
+
+    monkeypatch.setattr(ng, "fit_regressor", lambda *args, **kwargs: _One())
+    monkeypatch.setattr(ng, "load_weekly_spreads", lambda: {"fallback": 2.0, "players": {"10": 4.0}})
+    players = pd.DataFrame({
+        "player_id": [10, 11],
+        "code": [1, 2],
+        "pos": ["MID", "MID"],
+        "team_name": ["Burnley", "Burnley"],
+        "status": ["a", "a"],
+    })
+    ranked = ng.project_current(players, horizon=4, root=tmp_path)
+    assert float(ranked.loc[ranked["player_id"] == 10, "proj_std"].iloc[0]) == pytest.approx(8.0)
+    assert float(ranked.loc[ranked["player_id"] == 11, "proj_std"].iloc[0]) == pytest.approx(4.0)

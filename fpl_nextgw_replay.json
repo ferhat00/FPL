@@ -1,13 +1,14 @@
 {
   "gameweeks": 52,
-  "model_points": 63.86538461538461,
-  "formula_points": 58.32692307692308,
-  "ep_next_points": 54.07692307692308,
+  "model_points": 62.17307692307692,
+  "formula_points": 57.46153846153846,
+  "ep_next_points": 53.90384615384615,
   "model_rank_correlation": 0.7391093155686834,
   "formula_rank_correlation": 0.7636895272159858,
   "ep_next_rank_correlation": 0.7032775762565099,
   "model_rmse": 2.8966668806555376,
   "formula_rmse": 3.1666111740814205,
   "ep_next_rmse": 3.2760249513272472,
-  "model_beats_formula": true
+  "model_beats_formula": true,
+  "risk_factor": 0.3
 }

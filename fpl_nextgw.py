@@ -52,6 +52,7 @@ TEAM_COLUMNS = ["nfix", "home", "r_att", "r_def", "o_att", "o_def", "xf", "xa", 
 AVAIL_COLUMNS = ["avail", "penalties_order", "corners_and_indirect_freekicks_order"]
 # Seasons starting before 2024/25 are half weight. 2024/25 on is full weight.
 FULL_WEIGHT_FROM = 2024
+DEFAULT_RISK = 0.3
 MODEL_PARAMS = {
     "n_estimators": 350,
     "learning_rate": 0.03,
@@ -108,6 +109,84 @@ def _ordered_player_weeks(frame: pd.DataFrame) -> pd.DataFrame:
     player = "element" if "element" in frame.columns else "code"
     keys = ["t", player] if "t" in frame.columns else [player]
     return frame.sort_values(keys, kind="mergesort")
+
+
+def risk_adjusted(points, spread, risk_factor: float = DEFAULT_RISK):
+    """Points minus a share of the spread. The same formula the squad solver uses."""
+    return np.asarray(points, dtype=float) * (1.0 - risk_factor) - np.asarray(spread, dtype=float) * risk_factor
+
+
+def _std_before(moment: pd.Series, residual: pd.Series, group: Optional[pd.Series] = None) -> pd.Series:
+    """Std of residual on strictly earlier gameweeks, for every row."""
+    table = pd.DataFrame({"t": pd.to_numeric(moment), "r": pd.to_numeric(residual)})
+    table["g"] = 0 if group is None else group.to_numpy()
+    stats = table.groupby(["g", "t"], sort=True)["r"].agg(
+        count="count",
+        total="sum",
+        sq=lambda series: float(np.square(series.dropna()).sum()),
+    )
+    stats = stats.groupby(level=0).cumsum().groupby(level=0).shift(1)
+    count = stats["count"]
+    variance = (stats["sq"] - stats["total"] ** 2 / count) / (count - 1)
+    std = np.sqrt(variance.where(count >= 2))
+    keys = list(zip(table["g"], table["t"]))
+    return pd.Series([std.get(key, np.nan) for key in keys], index=table.index)
+
+
+def error_spread(frame: pd.DataFrame) -> pd.Series:
+    """Spread of prediction error from earlier gameweeks only.
+
+    The current gameweek is left out, so a squad picked for that week cannot
+    see the error it is about to make. Two earlier errors use the player's own
+    spread; otherwise the position's, then everyone's.
+    """
+    work = frame.copy()
+    work["_r"] = pd.to_numeric(work["y"], errors="coerce") - pd.to_numeric(work["pred"], errors="coerce")
+    ordered = work.sort_values(["element", "t"], kind="mergesort")
+    player = ordered.groupby("element", sort=False)["_r"].transform(
+        lambda series: series.expanding(min_periods=2).std().shift(1)
+    )
+    overall = _std_before(work["t"], work["_r"])
+    if "pos" in work.columns:
+        position = _std_before(work["t"], work["_r"], work["pos"])
+        filled = player.reindex(work.index).fillna(position).fillna(overall)
+    else:
+        filled = player.reindex(work.index).fillna(overall)
+    return filled
+
+
+def latest_spreads(frame: pd.DataFrame) -> dict:
+    """One spread per player from every scored prediction error."""
+    residual = pd.to_numeric(frame["y"], errors="coerce") - pd.to_numeric(frame["pred"], errors="coerce")
+    work = frame.assign(_r=residual)
+    counted = work.groupby("element")["_r"].agg(count="count", spread="std")
+    known = counted[counted["count"] >= 2]["spread"].dropna()
+    fallback = float(residual.std(skipna=True)) if residual.notna().sum() >= 2 else 0.0
+    if not np.isfinite(fallback):
+        fallback = 0.0
+    return {
+        "fallback": fallback,
+        "players": {str(int(element)): float(value) for element, value in known.items()},
+    }
+
+
+def _beside_source(name: str) -> Path:
+    """A file next to this module. The notebook runs the source with no file path."""
+    here = globals().get("__file__")
+    if here:
+        return Path(here).resolve().parent / name
+    return Path(name)
+
+
+def spreads_path() -> Path:
+    return _beside_source("fpl_nextgw_spreads.json")
+
+
+def load_weekly_spreads() -> Optional[dict]:
+    path = spreads_path()
+    if not path.exists():
+        return None
+    return json.loads(path.read_text())
 
 
 def fit_regressor(train: pd.DataFrame, columns: Optional[list[str]] = None):
@@ -638,10 +717,35 @@ def project_current(players: pd.DataFrame, horizon: int, root: Optional[Path] = 
     per_gameweek = horizon_sum(model, base, fixture_rows[:1])
     horizon_points = horizon_sum(model, base, fixture_rows)
     ranked = players.copy()
+    weekly = _weekly_spread(ranked)
+    if weekly is not None:
+        ranked["proj_std"] = weekly * np.sqrt(horizon)
     ranked["proj_per_match"] = per_gameweek
     ranked["proj_horizon"] = horizon_points
-    ranked["proj_std"] = 0.0
     return ranked
+
+
+def _weekly_spread(players: pd.DataFrame) -> Optional[np.ndarray]:
+    """Saved walk-forward error for each player, or the fallback when a player has fewer than two."""
+    saved = load_weekly_spreads()
+    if not saved or "players" not in saved:
+        return None
+    if "player_id" in players.columns:
+        ids = players["player_id"]
+    elif "id" in players.columns:
+        ids = players["id"]
+    else:
+        return None
+    lookup = saved["players"]
+    fallback = float(saved.get("fallback") or 0.0)
+    values = []
+    for raw in ids:
+        try:
+            found = lookup.get(str(int(raw)))
+        except (TypeError, ValueError):
+            found = None
+        values.append(fallback if found is None else float(found))
+    return np.asarray(values, dtype=float)
 
 
 
@@ -692,7 +796,7 @@ def fixture_features_for(schedule: pd.DataFrame, ratings: pd.DataFrame) -> pd.Da
 
 
 def replay_result_path() -> Path:
-    return Path(__file__).resolve().parent / RESULT_NAME
+    return _beside_source(RESULT_NAME)
 
 
 def model_is_default(path: Optional[Path] = None) -> bool:

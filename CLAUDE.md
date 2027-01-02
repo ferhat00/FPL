@@ -134,7 +134,7 @@ proj_per_match = (
 
 ### Version 3: Advanced ML + Premium Bias (fpl_optimizer_v3.py) ⭐
 
-When `fpl_nextgw_replay.json` says the next-gameweek model beat the repaired formula, version 3 ranks with that model (`fpl_nextgw.py`) and does not apply the hand-set multipliers below. Otherwise it keeps the repaired ensemble path. The notebook does the same from code in its own cells, so it still runs on Kaggle without this repository.
+When `fpl_nextgw_replay.json` says the next-gameweek model beat the repaired formula, version 3 ranks with that model (`fpl_nextgw.py`) and does not apply the hand-set multipliers below. Otherwise it keeps the repaired ensemble path. The notebook does the same from code in its own cells, so it still runs on Kaggle without this repository. The risk setting subtracts a share of each player's past prediction error. Those spreads are saved in `fpl_nextgw_spreads.json` by the replay, and a player with fewer than two errors uses the overall spread.
 
 **Philosophy**: ML predictions enhanced with domain expertise and real-world player hierarchies.
 

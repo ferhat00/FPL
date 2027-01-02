@@ -108,9 +108,19 @@ def _formula_predictions(panel: pd.DataFrame, weeks: list[int], cache: Path) -> 
     return pd.concat(rows, ignore_index=True)
 
 
+def _with_spread(panel: pd.DataFrame, predictions: pd.DataFrame) -> pd.DataFrame:
+    """Attach the spread known before each gameweek. Later errors are not used."""
+    labels = panel[["t", "element", "y", "pos"]].drop_duplicates(["t", "element"])
+    merged = predictions.drop(columns=[column for column in ("y", "pos") if column in predictions.columns])
+    merged = merged.merge(labels, on=["t", "element"], how="left")
+    merged["spread"] = ng.error_spread(merged)
+    return merged
+
+
 def _score(panel: pd.DataFrame, predictions: pd.DataFrame, label: str) -> pd.DataFrame:
     weeks = []
-    for moment, group in predictions.groupby("t"):
+    labeled = _with_spread(panel, predictions)
+    for moment, group in labeled.groupby("t"):
         week = panel[panel["t"] == moment].drop_duplicates("element").set_index("element")
         if "now_cost" not in week.columns:
             continue
@@ -118,12 +128,14 @@ def _score(panel: pd.DataFrame, predictions: pd.DataFrame, label: str) -> pd.Dat
         keep = price.notna() & week["pos"].notna()
         week = week[keep].sort_index(kind="mergesort")
         price = price.reindex(week.index)
-        pred = group.drop_duplicates("element").set_index("element")["pred"].reindex(week.index).fillna(0)
+        chosen = group.drop_duplicates("element").set_index("element")
+        pred = chosen["pred"].reindex(week.index).fillna(0)
+        spread = chosen["spread"].reindex(week.index) if "spread" in chosen.columns else None
         if week.empty:
             continue
         work = week[["pos", "team"]].copy()
         try:
-            squad, eleven, captain = best_squad(work, pred, price)
+            squad, eleven, captain = best_squad(work, pred, price, spread=spread)
         except RuntimeError as exc:
             print(f"{label} {int(moment)}: {exc}")
             continue
@@ -165,6 +177,9 @@ def main() -> None:
     # Predictions are refit every run. A saved file would certify an older model.
     model_pred = walk_forward(panel, weeks)
     print(f"Model predictions: {len(model_pred)}", flush=True)
+    saved_spreads = ng.latest_spreads(model_pred)
+    if saved_spreads["players"]:
+        ng.spreads_path().write_text(json.dumps(saved_spreads, indent=2) + "\n")
     formula_pred = _formula_predictions(panel, weeks, cache)
     print(f"Formula predictions: {len(formula_pred)}", flush=True)
     ep = panel[panel["t"].isin(weeks)][["t", "element", "ep_next"]].rename(columns={"ep_next": "pred"})
@@ -198,6 +213,7 @@ def main() -> None:
         "formula_rmse": float(summary.loc["repaired formula", "rmse"]) if "repaired formula" in summary.index else None,
         "ep_next_rmse": float(summary.loc["ep_next", "rmse"]) if "ep_next" in summary.index else None,
         "model_beats_formula": beats,
+        "risk_factor": ng.DEFAULT_RISK,
     }
     out = ROOT / ng.RESULT_NAME
     out.write_text(json.dumps(payload, indent=2) + "\n")
@@ -235,12 +251,17 @@ def price_tenths(cost: pd.Series) -> pd.Series:
     return values.where(values > 30, values * 10)
 
 
-def best_squad(frame: pd.DataFrame, prediction: pd.Series, price: pd.Series, budget: float = 1000):
-    """Legal £100m squad. The objective is predicted points, with a small bench weight."""
+def best_squad(frame: pd.DataFrame, prediction: pd.Series, price: pd.Series, budget: float = 1000, spread: pd.Series | None = None, risk_factor: float = ng.DEFAULT_RISK):
+    """Legal £100m squad. A passed spread subtracts the same risk share version 3 uses."""
     import pulp
 
     work = frame.copy()
     work["p"] = np.asarray(prediction, dtype=float)
+    if spread is not None:
+        penalty = pd.to_numeric(pd.Series(spread).reindex(work.index), errors="coerce")
+        known = penalty.to_numpy()
+        fill = float(np.nanmedian(known)) if np.isfinite(known).any() else 0.0
+        work["p"] = ng.risk_adjusted(work["p"], penalty.fillna(fill), risk_factor)
     work["c"] = np.asarray(price, dtype=float)
     kept = []
     for position, count in ((1, 8), (2, 28), (3, 32), (4, 18)):

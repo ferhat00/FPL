@@ -160,6 +160,7 @@ cython_debug/
 #.idea/
 *.json
 !fpl_nextgw_replay.json
+!fpl_nextgw_spreads.json
 cache/nextgw/
 *.bat
 *.ps1

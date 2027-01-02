@@ -693,10 +693,12 @@ class RiskAwareOptimizer:
         if len(candidates) < 15:
             raise ValueError("Not enough viable candidates")
         
-        # Calculate risk-adjusted scores
-        candidates['risk_adjusted_score'] = (
-            candidates['proj_horizon'] * (1 - self.risk_factor) -
-            candidates['proj_std'] * self.risk_factor
+        # Same penalty the replay uses: a share of the past prediction error.
+        import fpl_nextgw
+        candidates['risk_adjusted_score'] = fpl_nextgw.risk_adjusted(
+            candidates['proj_horizon'],
+            candidates['proj_std'].fillna(0),
+            self.risk_factor,
         )
         
         # Decision variables
@@ -913,6 +915,11 @@ def run_ml_prediction(players_df: pd.DataFrame,
             ranked = None
         if ranked is not None:
             print("Next-gameweek model ranked the squad. Hand-set multipliers were not applied.")
+            has_spread = "proj_std" in ranked.columns and pd.to_numeric(ranked["proj_std"], errors="coerce").fillna(0).gt(0).any()
+            if has_spread:
+                print("Risk uses the spread of past prediction errors.")
+            else:
+                print("No past prediction errors are saved, so the risk setting does not change the picks.")
             return _solver_columns(ranked)
         print(f"Using the ensemble with hand-set multipliers, because {reason}.")
     else:
