@@ -217,7 +217,7 @@ def walk_forward(panel: pd.DataFrame, weeks: Optional[list[int]] = None) -> pd.D
         moments = sorted(moment for moment in frame["t"].unique() if int(moment) >= 202503 and int(moment) % 100 >= 3)
     else:
         moments = list(weeks)
-    columns = model_columns(frame)
+    columns = ng.model_columns(frame)
     pieces = []
     for start in range(0, len(moments), 3):
         block = moments[start:start + 3]
@@ -228,8 +228,8 @@ def walk_forward(panel: pd.DataFrame, weeks: Optional[list[int]] = None) -> pd.D
             if train.empty or test.empty:
                 continue
             print(f"Fitting weeks {inside[0]}-{inside[-1]} on {len(train)} earlier rows", flush=True)
-            model = fit_regressor(train, columns)
-            pieces.append(test[["t", "element", "y"]].assign(pred=predict_frame(model, test)))
+            model = ng.fit_regressor(train, columns)
+            pieces.append(test[["t", "element", "y"]].assign(pred=ng.predict_frame(model, test)))
     if not pieces:
         return pd.DataFrame(columns=["t", "element", "y", "pred"])
     return pd.concat(pieces, ignore_index=True)

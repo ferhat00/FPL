@@ -503,6 +503,27 @@ def test_notebook_ranks_from_its_own_cells(tmp_path, monkeypatch):
     assert not (tmp_path / "fpl_nextgw.py").exists()
 
 
+def test_replay_fits_through_the_model_module(monkeypatch):
+    seen = {}
+
+    class _Echo:
+        def predict(self, frame):
+            return np.full(len(frame), 3.0)
+
+    def fit(train, columns):
+        seen["label"] = list(train["y"])
+        return _Echo()
+
+    monkeypatch.setattr(ng, "fit_regressor", fit)
+    monkeypatch.setattr(ng, "predict_frame", lambda model, frame: model.predict(frame))
+    panel = _panel()
+    week = int(panel.loc[panel["round"] == 3, "t"].iloc[0])
+    predicted = replay_nextgw.walk_forward(panel, [week])
+    assert seen["label"]
+    assert 9 in seen["label"]
+    assert float(predicted["pred"].iloc[0]) == pytest.approx(3.0)
+
+
 def test_automatic_substitution_scores_the_player_who_played():
     # A legal eleven: 1 goalkeeper, 3 defenders, 5 midfielders, 2 forwards.
     # Midfielder 5 is captain and does not play. Midfielder 12 is the substitute.
