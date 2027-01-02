@@ -672,10 +672,13 @@ def test_saved_spread_uses_player_then_position_then_overall():
         "pos": [4, 4, 4, 4, 1],
     })
     saved = replay_nextgw.latest_spreads(frame)
-    assert "10" in saved["players"]
+    # Player 10's errors are 0 and 2. Position 4's are 0, 2, 8 and 8. All five are the overall set.
+    assert float(saved["players"]["10"]) == pytest.approx(2 ** 0.5)
+    assert float(saved["positions"]["4"]) == pytest.approx(17 ** 0.5)
+    assert float(saved["fallback"]) == pytest.approx(12.8 ** 0.5)
     assert "1" not in saved["players"]
     assert "30" not in saved["players"]
-    assert "4" in saved["positions"]
+    assert "1" not in saved["positions"]
     # One earlier error of their own: the position spread, not the overall spread.
     one_error = pd.DataFrame({
         "t": [1, 1, 1, 1, 2],
@@ -689,6 +692,17 @@ def test_saved_spread_uses_player_then_position_then_overall():
     overall = float(np.std([0.0, 0.0, 10.0, 0.0], ddof=1))
     assert float(filled.iloc[4]) == pytest.approx(0.0)
     assert float(filled.iloc[4]) != pytest.approx(overall)
+    # Position 1 has only one earlier error, so the later row uses everyone's earlier spread.
+    no_position = pd.DataFrame({
+        "t": [1, 1, 1, 2],
+        "code": [1, 2, 8, 3],
+        "element": [1, 2, 8, 3],
+        "y": [0.0, 2.0, 10.0, 9.0],
+        "pred": [0.0, 0.0, 0.0, 0.0],
+        "pos": [4, 4, 1, 1],
+    })
+    later = replay_nextgw.error_spread(no_position)
+    assert float(later.iloc[3]) == pytest.approx(28 ** 0.5)
 
 
 def test_risk_factor_prefers_the_lower_past_error():

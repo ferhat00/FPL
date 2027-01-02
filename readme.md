@@ -65,7 +65,7 @@ python scripts/replay_nextgw.py --refresh
 python fpl_optimizer_v3.py --horizon 6 --budget 100.0
 ```
 
-The replay walks forward in time. It reports points from a legal £100m squad with automatic substitutions, plus rank correlation and RMSE, against the repaired formula and FPL's expected points. The model is the default only when that replay scores it above the repaired formula.
+The replay walks forward in time. It reports points from a legal £100m squad with automatic substitutions, plus rank correlation and RMSE, against the repaired formula and FPL's expected points. It reports that score with no penalty and again at the 0.3 risk share. The model is the default only when it scores above the repaired formula both times.
 
 ## What the optimizer does
 - Downloads current **player list, prices, positions, statuses**, and **fixture difficulty**.
