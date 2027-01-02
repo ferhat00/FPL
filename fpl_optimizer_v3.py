@@ -23,7 +23,7 @@ Based on academic research showing 34%+ ROI using ML-enhanced optimization
 Usage:
 ------
     pip install -r requirements.txt
-    python fpl_optimizer_v3.py --horizon 6 --budget 100.0 --risk-factor 0.3
+    python fpl_optimizer_v3.py --horizon 6 --budget 100.0 --risk-factor 0
 """
 
 from __future__ import annotations
@@ -668,7 +668,7 @@ class RiskAwareOptimizer:
     Based on research showing 34%+ ROI with variance-aware optimization.
     """
     
-    def __init__(self, risk_factor: float = 0.3):
+    def __init__(self, risk_factor: float = 0.0):
         self.risk_factor = risk_factor  # Weight for variance in objective
         
     def solve_optimal_squad(self, 
@@ -1081,22 +1081,24 @@ def format_output_enhanced(players: pd.DataFrame, solution: Dict, horizon: int) 
     return picked_df, "\n".join(summary)
 
 
-def main():
-    """Main execution pipeline."""
-    
+def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         description="Enhanced FPL Optimizer with ML and Risk Management"
     )
-    parser.add_argument("--horizon", type=int, default=6, 
+    parser.add_argument("--horizon", type=int, default=6,
                        help="Gameweeks to project (default: 6)")
     parser.add_argument("--budget", type=float, default=100.0,
                        help="Squad budget in £m (default: 100.0)")
-    parser.add_argument("--risk-factor", type=float, default=0.3,
-                       help="Risk aversion factor 0-1 (default: 0.3)")
+    parser.add_argument("--risk-factor", type=float, default=0.0,
+                       help="Risk aversion factor 0-1 (default: 0)")
     parser.add_argument("--threads", type=int, default=8,
                        help="Parallel threads for data fetching")
-    
-    args = parser.parse_args()
+    return parser
+
+
+def main():
+    """Main execution pipeline."""
+    args = build_parser().parse_args()
     
     print("=" * 60)
     print("FPL ML OPTIMIZER - ENHANCED VERSION")

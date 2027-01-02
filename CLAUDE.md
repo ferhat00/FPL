@@ -135,7 +135,7 @@ proj_per_match = (
 
 ### Version 3: Advanced ML + Premium Bias (fpl_optimizer_v3.py) ⭐
 
-When `fpl_nextgw_replay.json` says the next-gameweek model beat the repaired formula, version 3 ranks with that model (`fpl_nextgw.py`) and does not apply the hand-set multipliers below. Otherwise it keeps the repaired ensemble path. The notebook does the same from code in its own cells, so it still runs on Kaggle without this repository. The risk setting subtracts a share of each player's past prediction error. Those spreads are saved in `fpl_nextgw_spreads.json` by player code, which does not change between seasons, plus one spread per position and one overall. A player with fewer than two errors uses the position spread, then the overall spread. The model is the default only when it beats the repaired formula both with that penalty and without it.
+When `fpl_nextgw_replay.json` says the next-gameweek model beat the repaired formula, version 3 ranks with that model (`fpl_nextgw.py`) and does not apply the hand-set multipliers below. Otherwise it keeps the repaired ensemble path. The notebook does the same from code in its own cells, so it still runs on Kaggle without this repository. The risk setting subtracts a share of each player's past prediction error. Version 3's default share is 0. The saved replay still compares the 0.3 share. Those spreads are saved in `fpl_nextgw_spreads.json` by player code, which does not change between seasons, plus one spread per position and one overall. A player with fewer than two errors uses the position spread, then the overall spread. The model is the default only when it beats the repaired formula both with that penalty and without it.
 
 **Philosophy**: ML predictions enhanced with domain expertise and real-world player hierarchies.
 
@@ -338,7 +338,7 @@ python fpl_optimizer.py --horizon 6 --budget 100.0 --threads 8
 
 **Version 3 (Recommended)**:
 ```bash
-python fpl_optimizer_v3.py --horizon 6 --budget 100.0 --risk-factor 0.3 --threads 8
+python fpl_optimizer_v3.py --horizon 6 --budget 100.0 --risk-factor 0 --threads 8
 ```
 
 **Command-line Arguments**:
@@ -348,7 +348,7 @@ python fpl_optimizer_v3.py --horizon 6 --budget 100.0 --risk-factor 0.3 --thread
 | `--horizon` | int | 6 | Number of future gameweeks to project |
 | `--budget` | float | 100.0 | Initial squad budget in millions |
 | `--threads` | int | 8 | Parallel fetch threads for player summaries |
-| `--risk-factor` | float | 0.3 | Risk penalty weight (v2/v3 only) |
+| `--risk-factor` | float | 0 | Version 3 risk penalty. Version 2 stays at 0.3. |
 | `--no-summaries` | flag | False | Skip last-season data (faster but less accurate) |
 
 **Jupyter Notebook**:
@@ -779,7 +779,7 @@ python fpl_optimizer_v3.py --horizon 3 --no-summaries
 
 **Full Run** (production):
 ```bash
-python fpl_optimizer_v3.py --horizon 6 --budget 100.0 --risk-factor 0.3 --threads 8
+python fpl_optimizer_v3.py --horizon 6 --budget 100.0 --risk-factor 0 --threads 8
 ```
 
 **Check Output**:

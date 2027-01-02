@@ -705,6 +705,14 @@ def test_saved_spread_uses_player_then_position_then_overall():
     assert float(later.iloc[3]) == pytest.approx(28 ** 0.5)
 
 
+def test_version_3_defaults_to_no_risk_penalty():
+    # The 0.3 share scored fewer replayed points, so the default is no penalty.
+    import fpl_optimizer_v3 as v3
+
+    assert v3.RiskAwareOptimizer().risk_factor == 0.0
+    assert v3.build_parser().parse_args([]).risk_factor == 0.0
+
+
 def test_risk_factor_prefers_the_lower_past_error():
     rows = []
     element = 1

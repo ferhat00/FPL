@@ -129,6 +129,11 @@ Jun 24 by FIFA (same match) — pair-only dedup prevents the double-count.
 `live_results_provider: none` falls back to the Kaggle feed, so CI/offline runs are unaffected (tests mock
 HTTP). If FIFA changes the 2026 season id, update `fifa_season_id` in config.
 
+## 2027-01-02, Version 3's default risk share is 0
+**What was decided:** Version 3 starts with no risk penalty. The setting still works when a share is asked for. The replay keeps its 0.3 comparison: 63.9 points a week with no penalty and 61.3 at that share.
+**Why:** The 0.3 share scored fewer points than no penalty, and the goal is more points.
+**What was rejected:** Leaving 0.3 as the default; replaying several smaller shares to pick one.
+
 ## 2027-01-02, Spreads follow the player code, and both scores are saved
 **What was decided:** A saved spread is keyed by the player code, which does not change between seasons, not by the season id. A player with fewer than two errors uses that position's spread, then everyone's, in the replay and in the live ranking. The replay saves the squad score with no penalty and at the 0.3 risk share. The model is the default only when it wins both. Two separate runs wrote the same result: 63.9 points a week for the model, 58.3 for the repaired formula and 54.1 for ep_next with no penalty, and 61.3, 56.7 and 53.0 at the 0.3 share. The model wins both, so it stays the default. The earlier 62.2 figure mixed different players who shared a season id and is not the score to keep.
 **Why:** The season id is given out again each season, so a spread saved by that id was mostly another player's errors. The notebook ranks with no penalty, so the saved file has to keep that score as well as the penalised one.
