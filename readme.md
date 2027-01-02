@@ -12,7 +12,7 @@ python3 --version
 python3 -m venv .venv
 source .venv/bin/activate
 pip install -U pip
-pip install -U pandas numpy requests pulp tqdm
+pip install -r requirements.txt
 python fpl_optimizer.py --horizon 6 --budget 100.0 --threads 8
 ```
 
@@ -22,7 +22,7 @@ py -V
 py -m venv .venv
 .\.venv\Scripts\Activate.ps1
 pip install -U pip
-pip install -U pandas numpy requests pulp tqdm
+pip install -r requirements.txt
 python fpl_optimizer.py --horizon 6 --budget 100.0 --threads 8
 ```
 
@@ -36,7 +36,7 @@ python fpl_optimizer.py --horizon 6 --budget 100.0 --threads 8
 py -m venv .venv
 .\.venv\Scripts\activate.bat
 pip install -U pip
-pip install -U pandas numpy requests pulp tqdm
+pip install -r requirements.txt
 python fpl_optimizer.py --horizon 6 --budget 100.0 --threads 8
 ```
 
@@ -48,7 +48,7 @@ deactivate
 ---
 
 ## Prerequisites
-- **Python:** 3.9 or newer recommended (check with `python3 --version` or `py -V`).
+- **Python:** 3.12 to 3.15. Check with `python3 --version` or `py -V`. The pinned builds are not published for older releases.
 - **Internet access:** the script reads public FPL endpoints for players/prices/fixtures.
 - **Disk space:** a few MB for caches and outputs.
 
@@ -89,7 +89,9 @@ python fpl_optimizer.py --horizon 6 --budget 100.0 --threads 8
   Set-ExecutionPolicy -Scope Process -ExecutionPolicy Bypass
   .\.venv\Scripts\Activate.ps1
   ```
-- **PuLP not found / solver errors:** ensure `pip install pulp` completed successfully. The bundled CBC solver used by PuLP should run out of the box; if issues persist, try reinstalling PuLP.
+- **PuLP not found / solver errors:** install from `requirements.txt` (`pulp==2.9.0`). PuLP 4.4 removed `LpVariable.dicts`, which the squad solver calls. The bundled CBC solver should run out of the box.
+- **XGBoost will not import:** use `xgboost==3.5.0` from `requirements.txt`. Release 2.1.3 looks for a separate OpenMP library and does not start on a Mac without one.
+- **Phase 2 of the notebook will not import LightGBM on macOS:** that wheel expects Homebrew's OpenMP runtime (`brew install libomp`). The transfer advice does not import LightGBM, so it runs without that step.
 - **SSL/cert errors on macOS:**
   ```bash
   /Applications/Python\ 3*/Install\ Certificates.command

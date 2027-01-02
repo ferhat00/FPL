@@ -167,6 +167,7 @@ cython_debug/
 *.cfg
 nul
 *.txt
+!requirements.txt
 
 # --- World Cup 2026 pipeline ---
 config.yaml

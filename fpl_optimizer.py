@@ -30,7 +30,7 @@ Outputs
 
 Usage
 -----
-    pip install -U pandas numpy requests pulp tqdm
+    pip install -r requirements.txt
     python fpl_optimizer.py --horizon 6 --budget 100.0 --threads 8
 
 Notes
@@ -228,6 +228,26 @@ def estimate_availability(status: str, chance_next: Optional[float]) -> float:
     return 0.2
 
 
+def finished_gameweeks(bootstrap: dict) -> int:
+    """Gameweeks the season totals cover. Before any finishes, that is the listed season."""
+    events = bootstrap.get("events") or []
+    finished = sum(1 for event in events if event.get("finished"))
+    if finished:
+        return finished
+    return max(len(events), 1)
+
+
+def expected_minutes_fraction(row: pd.Series, gameweeks: int) -> float:
+    """Share of the finished gameweeks the player was on the pitch, in [0, 1]."""
+    try:
+        minutes = float(row.get("minutes", 0) or 0)
+    except (TypeError, ValueError):
+        return 0.0
+    if minutes <= 0 or math.isnan(minutes):
+        return 0.0
+    return max(0.0, min(1.0, minutes / (90.0 * max(int(gameweeks), 1))))
+
+
 def last_season_pp90(summary_json: dict) -> Optional[float]:
     past = summary_json.get("history_past") or []
     if not past:
@@ -263,6 +283,8 @@ def project_points(
     horizon: int = 6,
     use_summaries: bool = True,
     threads: int = 8,
+    *,
+    gameweeks: int,
 ) -> pd.DataFrame:
     """
     Compute projected points over the next `horizon` GWs and per-match projections.
@@ -334,7 +356,7 @@ def project_points(
             p90 = base_pos * (1.0 + 0.02 * (float(ict) / 100.0))
             src = "ict_fallback"
 
-        per_match = float(p90) * r["avail"] * r["fixture_factor"]
+        per_match = float(p90) * r["avail"] * r["fixture_factor"] * expected_minutes_fraction(r, gameweeks)
         return per_match, src
 
     vals = p.apply(per_match_row, axis=1, result_type="expand")
@@ -342,9 +364,8 @@ def project_points(
     p["proj_src"] = vals[1]
     p["proj_horizon"] = p["proj_per_match"] * float(horizon)
 
-    # Clean NaNs
-    p["proj_per_match"].fillna(0.0, inplace=True)
-    p["proj_horizon"].fillna(0.0, inplace=True)
+    p["proj_per_match"] = p["proj_per_match"].fillna(0.0)
+    p["proj_horizon"] = p["proj_horizon"].fillna(0.0)
 
     return p
 
@@ -404,9 +425,15 @@ def solve_optimal_squad(players: pd.DataFrame, budget_m: float = 100.0) -> Dict[
 
     # Formation ranges
     prob += pulp.lpSum(y[pid] for pid in player_ids if pos[pid] == "GKP") == 1, "xi_gkp=1"
-    prob += 3 <= pulp.lpSum(y[pid] for pid in player_ids if pos[pid] == "DEF") <= 5, "xi_def_range"
-    prob += 2 <= pulp.lpSum(y[pid] for pid in player_ids if pos[pid] == "MID") <= 5, "xi_mid_range"
-    prob += 1 <= pulp.lpSum(y[pid] for pid in player_ids if pos[pid] == "FWD") <= 3, "xi_fwd_range"
+    def_xi = pulp.lpSum(y[pid] for pid in player_ids if pos[pid] == "DEF")
+    mid_xi = pulp.lpSum(y[pid] for pid in player_ids if pos[pid] == "MID")
+    fwd_xi = pulp.lpSum(y[pid] for pid in player_ids if pos[pid] == "FWD")
+    prob += def_xi >= 3, "xi_def_min"
+    prob += def_xi <= 5, "xi_def_max"
+    prob += mid_xi >= 2, "xi_mid_min"
+    prob += mid_xi <= 5, "xi_mid_max"
+    prob += fwd_xi >= 1, "xi_fwd_min"
+    prob += fwd_xi <= 3, "xi_fwd_max"
 
     # Solve
     solver = pulp.PULP_CBC_CMD(msg=False)
@@ -522,6 +549,7 @@ def main():
         horizon=args.horizon,
         use_summaries=(not args.no_summaries),
         threads=args.threads,
+        gameweeks=finished_gameweeks(bootstrap),
     )
 
     # Filter obvious non-options: zero-cost (shouldn't exist), totally unavailable, etc.
