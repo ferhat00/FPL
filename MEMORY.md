@@ -134,6 +134,11 @@ HTTP). If FIFA changes the 2026 season id, update `fifa_season_id` in config.
 **Why:** A review of the first commit found that the replayed model and the live ranking were not the same inputs, and that version 3 wrote no squad once the history was cached.
 **What was rejected:** Leaving the live path on the last panel row; keeping every cached file forever; hiding the model in an encoded notebook string.
 
+## 2027-01-02, Club limits are added in name order
+**What was decided:** The replay adds the three-per-club limits in club-name order. Two separate runs of the same 52 gameweeks wrote the same result, 63.9 points a week for the model, 58.3 for the repaired formula and 54.1 for ep_next. That result stays the saved one.
+**Why:** A set of club names is ordered differently in each process, and the solver can break a tie by the order of those limits.
+**What was rejected:** Leaving the limits in set order.
+
 ## 2027-01-02, Rows in one gameweek keep a fixed player order
 **What was decided:** Training rows and the squad solver see players in a gameweek in player order, not in whatever order a sort of the gameweek alone left them. The saved replay of the same 52 gameweeks, after that order was fixed, scored 63.9 points a week for the model, 58.3 for the repaired formula and 54.1 for ep_next. The model stays the default. Rank correlation was 0.74 and RMSE 2.90.
 **Why:** The model samples rows by position, and the solver breaks equal predictions by the order it is given. A later replay could otherwise change the saved digits with no change in the decision.

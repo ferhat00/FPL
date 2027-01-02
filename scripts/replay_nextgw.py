@@ -270,7 +270,8 @@ def best_squad(frame: pd.DataFrame, prediction: pd.Series, price: pd.Series, bud
         problem += total(pick[i] for i in group) == squad_n
         problem += total(start[i] for i in group) >= low
         problem += total(start[i] for i in group) <= high
-    for club in set(clubs.values()):
+    # A set of names is ordered differently in each process, and the solver breaks ties by constraint order.
+    for club in sorted(set(clubs.values())):
         problem += total(pick[i] for i in indexes if clubs[i] == club) <= 3
     for i in indexes:
         problem += start[i] <= pick[i]
