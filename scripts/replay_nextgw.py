@@ -116,8 +116,8 @@ def _score(panel: pd.DataFrame, predictions: pd.DataFrame, label: str) -> pd.Dat
             continue
         price = price_tenths(week["now_cost"])
         keep = price.notna() & week["pos"].notna()
-        week = week[keep]
-        price = price[keep]
+        week = week[keep].sort_index(kind="mergesort")
+        price = price.reindex(week.index)
         pred = group.drop_duplicates("element").set_index("element")["pred"].reindex(week.index).fillna(0)
         if week.empty:
             continue

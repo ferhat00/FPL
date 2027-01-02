@@ -121,6 +121,24 @@ def _install_cache(root: Path, points=((1, 2, 0.1), (2, 9, 1.5))) -> None:
     (api / "schedule.json").write_text(fixtures)
 
 
+def test_fit_uses_the_same_rows_whatever_their_order():
+    rows = 400
+    draw = np.random.default_rng(0)
+    frame = pd.DataFrame({
+        "t": np.repeat(np.arange(202401, 202411), rows // 10),
+        "element": np.tile(np.arange(rows // 10), 10),
+        "sidx": np.full(rows, 2024),
+        "y": draw.normal(4, 2, rows),
+        "n_hist": draw.normal(10, 3, rows),
+        "pts3": draw.normal(4, 1, rows),
+    })
+    hold = frame.iloc[[3]]
+    columns = ["n_hist", "pts3"]
+    first = ng.fit_regressor(frame.sample(frac=1, random_state=1), columns)
+    second = ng.fit_regressor(frame.sample(frac=1, random_state=2), columns)
+    assert float(ng.predict_frame(first, hold)[0]) == float(ng.predict_frame(second, hold)[0])
+
+
 def test_label_is_next_gameweek_points(monkeypatch):
     captured = {}
 

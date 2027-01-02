@@ -98,10 +98,23 @@ def sample_weight(season_start: Iterable[int]) -> np.ndarray:
     return np.where(years >= FULL_WEIGHT_FROM, 1.0, 0.5)
 
 
+def _ordered_player_weeks(frame: pd.DataFrame) -> pd.DataFrame:
+    """Keep one gameweek's rows in player order.
+
+    A sort on the gameweek alone leaves those rows tied. The model then samples
+    a different 80% by position, and the squad solver breaks equal predictions
+    by a different order.
+    """
+    player = "element" if "element" in frame.columns else "code"
+    keys = ["t", player] if "t" in frame.columns else [player]
+    return frame.sort_values(keys, kind="mergesort")
+
+
 def fit_regressor(train: pd.DataFrame, columns: Optional[list[str]] = None):
     """Fit one regressor on next-gameweek points. Older seasons count half."""
     import lightgbm as lgb
 
+    train = _ordered_player_weeks(train)
     columns = columns or model_columns(train)
     model = lgb.LGBMRegressor(**MODEL_PARAMS)
     weights = sample_weight(train["sidx"])
@@ -478,8 +491,8 @@ def build_panel(matches: pd.DataFrame, snapshots: Optional[pd.DataFrame] = None)
         y=("total_points", "sum"),
         ymin=("minutes", "sum"),
     )
-    state = state.sort_values("t")
-    labels = labels.sort_values("t")
+    state = _ordered_player_weeks(state)
+    labels = _ordered_player_weeks(labels)
     state = state.rename(columns={"t": "t_state"})
     panel = pd.merge_asof(
         labels,
@@ -590,7 +603,7 @@ def project_current(players: pd.DataFrame, horizon: int, root: Optional[Path] = 
     if not coming:
         return None
     as_of = int(CURRENT_SEASON[:4]) * 100 + coming[0]
-    latest = _rolling_state(matches).sort_values("t").groupby("code", as_index=False).last()
+    latest = _ordered_player_weeks(_rolling_state(matches)).groupby("code", as_index=False).last()
     latest["d_last"] = as_of - latest["t"]
     work = players.copy()
     if "pos" not in work.columns and "position" in work.columns:

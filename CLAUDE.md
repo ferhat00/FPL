@@ -44,6 +44,7 @@ This repository contains a Fantasy Premier League (FPL) squad optimizer that has
 ├── fpl_optimizer_v3.py            # v3: ranks with the next-gameweek model when the replay prefers it
 ├── fpl_nextgw.py                  # next-gameweek LightGBM model and the live ranking
 ├── scripts/replay_nextgw.py       # walk-forward replay against the repaired formula
+├── scripts/rank_from_notebook.py  # rank from the notebook with the repository absent
 ├── fpl-lightgbm.ipynb             # Interactive Jupyter notebook (23 cells)
 │
 ├── fpl_real_data.parquet          # Cached FPL data (54KB)
