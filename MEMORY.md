@@ -130,7 +130,7 @@ Jun 24 by FIFA (same match) — pair-only dedup prevents the double-count.
 HTTP). If FIFA changes the 2026 season id, update `fifa_season_id` in config.
 
 ## 2027-01-02, Live ranking uses the state after the last finished match
-**What was decided:** The live ranking, in version 3 and the notebook, uses the player state and team ratings after the last finished match, and the first gameweek whose deadline is still ahead. A set-piece order of 0 is a blank. This season's cache is downloaded again when a gameweek has finished. Version 3 fetches that history itself and says which ranking it used. The notebook carries the model as ordinary source, not an encoded string.
+**What was decided:** The live ranking, in version 3 and the notebook, uses the player state and team ratings after the last finished match, and the first gameweek whose deadline is still ahead. A set-piece order of 0 is a blank. This season's cache is downloaded again when a gameweek has finished. Version 3 fetches that history itself and says which ranking it used. The notebook carries the model as ordinary source, not an encoded string. A refresh of the same 52 gameweeks after that repair scored 64.8 points a week for the model, 58.3 for the repaired formula and 54.0 for ep_next, so the model stays the default. Rank correlation was 0.74 and RMSE 2.90.
 **Why:** A review of the first commit found that the replayed model and the live ranking were not the same inputs, and that version 3 wrote no squad once the history was cached.
 **What was rejected:** Leaving the live path on the last panel row; keeping every cached file forever; hiding the model in an encoded notebook string.
 
