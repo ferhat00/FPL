@@ -50,7 +50,6 @@ LAG_COLUMNS = [
 ]
 TEAM_COLUMNS = ["nfix", "home", "r_att", "r_def", "o_att", "o_def", "xf", "xa", "cs"]
 AVAIL_COLUMNS = ["avail", "penalties_order", "corners_and_indirect_freekicks_order"]
-EXCLUDED_INPUTS = ("ep_next", "lf", "lag", "cso")
 # Seasons starting before 2024/25 are half weight. 2024/25 on is full weight.
 FULL_WEIGHT_FROM = 2024
 MODEL_PARAMS = {
@@ -202,14 +201,19 @@ def ensure_cache(root: Optional[Path] = None) -> Path:
     _download_many(_season_pairs(root, current=False))
     bootstrap_path = root / "api" / "bootstrap.json"
     _download(ENDPOINTS["bootstrap"], bootstrap_path, refresh=True)
+    # The coming schedule is refreshed every run. fixtures.json stays with the
+    # saved histories, so a match that finished later is not read as a score of 0.
+    schedule_path = root / "api" / "schedule.json"
+    _download(ENDPOINTS["fixtures"], schedule_path, refresh=True)
     bootstrap = json.loads(bootstrap_path.read_text())
     finished = _finished_event_ids(bootstrap)
     stamp_path = root / STAMP_NAME
     previous = json.loads(stamp_path.read_text()).get("finished") if stamp_path.exists() else None
     panel_path = root / "panel.parquet"
-    if previous == finished and panel_path.exists():
+    history_fixtures = root / "api" / "fixtures.json"
+    if previous == finished and panel_path.exists() and history_fixtures.exists():
         return root
-    _download(ENDPOINTS["fixtures"], root / "api" / "fixtures.json", refresh=True)
+    _write_whole(history_fixtures, schedule_path.read_bytes())
     _download_many(_season_pairs(root, current=True), refresh=True)
     summaries = [
         (
@@ -434,17 +438,7 @@ def team_gameweek_features(team_matches: pd.DataFrame, ratings: pd.DataFrame) ->
     opponent = ratings.rename(columns={"team": "opp", "r_att": "o_att", "r_def": "o_def"})
     table = table.merge(opponent, on=["opp", "t"], how="left")
     table = _expected_goals(table)
-    return table.groupby(["t", "team"], as_index=False).agg(
-        nfix=("fixture", "size"),
-        home=("was_home", "mean"),
-        r_att=("r_att", "mean"),
-        r_def=("r_def", "mean"),
-        o_att=("o_att", "mean"),
-        o_def=("o_def", "mean"),
-        xf=("xf", "sum"),
-        xa=("xa", "mean"),
-        cs=("cs", "sum"),
-    )
+    return _aggregate_team_fixtures(table, ["t", "team"], "fixture")
 
 
 def _snapshots(root: Path) -> pd.DataFrame:
@@ -549,7 +543,8 @@ def _blank_order(values) -> pd.Series:
 
 
 def _cache_complete(root: Path) -> bool:
-    if not (root / "api" / "bootstrap.json").exists() or not (root / "api" / "fixtures.json").exists():
+    needed = ("bootstrap.json", "fixtures.json", "schedule.json")
+    if any(not (root / "api" / name).exists() for name in needed):
         return False
     for season in VAASTAV_SEASONS:
         for name in ("merged_gw", "players_raw", "teams", "fixtures"):
@@ -561,7 +556,7 @@ def _cache_complete(root: Path) -> bool:
 def _upcoming_schedule(root: Path, horizon: int) -> list[pd.DataFrame]:
     """One frame per coming gameweek: team, opp, was_home. Known from the fixture list."""
     bootstrap = json.loads((root / "api" / "bootstrap.json").read_text())
-    fixtures = json.loads((root / "api" / "fixtures.json").read_text())
+    fixtures = json.loads((root / "api" / "schedule.json").read_text())
     names = {int(team["id"]): _short_name(team["name"]) for team in bootstrap["teams"]}
     coming = _coming_events(bootstrap)
     frames = []
@@ -657,20 +652,10 @@ def horizon_sum(model, base: pd.DataFrame, fixture_rows: list[pd.DataFrame]) -> 
     return total
 
 
-def fixture_features_for(schedule: pd.DataFrame, ratings: pd.DataFrame) -> pd.DataFrame:
-    """Team-gameweek fixture inputs from a schedule known before the deadline."""
-    table = schedule.copy()
-    latest = ratings
-    if not ratings.empty and "t" in ratings.columns:
-        latest = ratings.sort_values("t").groupby("team").last()[["r_att", "r_def"]]
-    elif not ratings.empty and "team" in ratings.columns:
-        latest = ratings.set_index("team")[["r_att", "r_def"]]
-    table = table.join(latest, on="team")
-    opponent = latest.rename(columns={"r_att": "o_att", "r_def": "o_def"})
-    table = table.join(opponent, on="opp")
-    table = _expected_goals(table)
-    return table.groupby("team", as_index=False).agg(
-        nfix=("opp", "size"),
+def _aggregate_team_fixtures(table: pd.DataFrame, keys: list[str], count: str) -> pd.DataFrame:
+    """One aggregation for a past gameweek and for a coming one."""
+    return table.groupby(keys, as_index=False).agg(
+        nfix=(count, "size"),
         home=("was_home", "mean"),
         r_att=("r_att", "mean"),
         r_def=("r_def", "mean"),
@@ -680,6 +665,17 @@ def fixture_features_for(schedule: pd.DataFrame, ratings: pd.DataFrame) -> pd.Da
         xa=("xa", "mean"),
         cs=("cs", "sum"),
     )
+
+
+def fixture_features_for(schedule: pd.DataFrame, ratings: pd.DataFrame) -> pd.DataFrame:
+    """Team-gameweek fixture inputs from a schedule known before the deadline."""
+    table = schedule.copy()
+    latest = ratings.set_index("team")[["r_att", "r_def"]]
+    table = table.join(latest, on="team")
+    opponent = latest.rename(columns={"r_att": "o_att", "r_def": "o_def"})
+    table = table.join(opponent, on="opp")
+    table = _expected_goals(table)
+    return _aggregate_team_fixtures(table, ["team"], "opp")
 
 
 def replay_result_path() -> Path:

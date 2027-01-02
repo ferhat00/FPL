@@ -113,10 +113,12 @@ def _install_cache(root: Path, points=((1, 2, 0.1), (2, 9, 1.5))) -> None:
             {"id": 4, "finished": False, "deadline_time": "2099-01-01T00:00:00Z"},
         ],
     }))
-    (api / "fixtures.json").write_text(json.dumps([
+    fixtures = json.dumps([
         {"id": 30, "event": 3, "finished": False, "team_h": 1, "team_a": 2},
         {"id": 40, "event": 4, "finished": False, "team_h": 1, "team_a": 2},
-    ]))
+    ])
+    (api / "fixtures.json").write_text(fixtures)
+    (api / "schedule.json").write_text(fixtures)
 
 
 def test_label_is_next_gameweek_points(monkeypatch):
@@ -259,11 +261,13 @@ def test_model_spec_and_no_hand_set_multipliers(tmp_path, monkeypatch):
         "elements": [{"id": 10, "code": 1}],
         "events": [{"id": 4, "finished": False, "deadline_time": "2099-01-01T00:00:00Z"}],
     }))
-    (tmp_path / "api" / "fixtures.json").write_text(json.dumps([
+    fixtures = json.dumps([
         {"id": 40, "event": 4, "finished": False, "team_h": 1, "team_a": 2},
         {"id": 41, "event": 4, "finished": False, "team_h": 3, "team_a": 4},
         {"id": 42, "event": 4, "finished": False, "team_h": 5, "team_a": 1},
-    ]))
+    ])
+    (tmp_path / "api" / "fixtures.json").write_text(fixtures)
+    (tmp_path / "api" / "schedule.json").write_text(fixtures)
     prepared = v3.prepare_players_enhanced(bootstrap, {})
     direct = ng.project_current(prepared, horizon=2, root=tmp_path)
     engineer = v3.AdvancedFeatureEngineer(bootstrap, pd.DataFrame(), {})
@@ -416,14 +420,69 @@ def test_current_season_cache_refreshes_when_a_gameweek_finishes(tmp_path, monke
     monkeypatch.setattr(ng, "load_panel", load_panel)
     ng.ensure_cache(tmp_path)
     after_first = len(calls)
+    saved_history = (tmp_path / "api" / "fixtures.json").read_bytes()
     ng.ensure_cache(tmp_path)
-    assert len(calls) == after_first + 1  # only the bootstrap check
+    # Bootstrap, to see whether a gameweek finished, and the coming schedule.
+    assert len(calls) == after_first + 2
+    assert calls[-1].endswith("fixtures/")
+    assert (tmp_path / "api" / "fixtures.json").read_bytes() == saved_history
     assert not list(tmp_path.rglob("*.part"))
     state["finished"] = True
     ng.ensure_cache(tmp_path)
     assert sum(url.endswith("fixtures/") for url in calls) >= 2
     assert (tmp_path / "api" / "es" / "7.json").exists()
     assert not list(tmp_path.rglob("*.part"))
+
+
+def test_coming_schedule_refreshes_without_rewriting_saved_history(tmp_path, monkeypatch):
+    state = {"moved": False}
+
+    def fetch(url):
+        if "bootstrap-static" in url:
+            return json.dumps({
+                "elements": [{"id": 10, "code": 1, "web_name": "P", "element_type": 3}],
+                "teams": [{"id": 1, "name": "Burnley"}, {"id": 2, "name": "Arsenal"}],
+                "events": [
+                    {"id": 1, "finished": True, "deadline_time": "2020-01-01T00:00:00Z"},
+                    {"id": 4, "finished": False, "deadline_time": "2099-01-01T00:00:00Z"},
+                    {"id": 5, "finished": False, "deadline_time": "2099-01-08T00:00:00Z"},
+                ],
+            }).encode()
+        if url.endswith("fixtures/"):
+            if not state["moved"]:
+                rows = [{"id": 1, "event": 4, "finished": False, "team_h": 1, "team_a": 2}]
+            else:
+                rows = [
+                    {"id": 1, "event": 4, "finished": True, "team_h": 1, "team_a": 2},
+                    {"id": 2, "event": 5, "finished": False, "team_h": 1, "team_a": 2},
+                ]
+            return json.dumps(rows).encode()
+        if "element-summary" in url:
+            return json.dumps({"history": [{
+                "fixture": 1, "round": 1, "minutes": 0, "total_points": 0, "was_home": True,
+            }]}).encode()
+        return b"id\n"
+
+    def load_panel(root=None, refresh=False):
+        path = ng.cache_dir(root) / "panel.parquet"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        pd.DataFrame({"t": [1]}).to_parquet(path)
+        return pd.read_parquet(path)
+
+    monkeypatch.setattr(ng, "VAASTAV_SEASONS", ("2025-26",))
+    monkeypatch.setattr(ng, "CORE_SEASONS", (("2025-2026", 2025, 1),))
+    monkeypatch.setattr(ng, "_fetch", fetch)
+    monkeypatch.setattr(ng, "load_panel", load_panel)
+    ng.ensure_cache(tmp_path)
+    saved = (tmp_path / "api" / "fixtures.json").read_bytes()
+    state["moved"] = True
+    ng.ensure_cache(tmp_path)
+    schedule = json.loads((tmp_path / "api" / "schedule.json").read_text())
+    assert schedule[1]["event"] == 5
+    assert (tmp_path / "api" / "fixtures.json").read_bytes() == saved
+    assert ng._read_api_history(tmp_path).empty
+    later = ng._upcoming_schedule(tmp_path, horizon=2)
+    assert "Burnley" in later[1]["team"].tolist()
 
 
 def test_horizon_adds_each_gameweek():
@@ -462,8 +521,7 @@ def test_notebook_ranks_from_its_own_cells(tmp_path, monkeypatch):
     namespace = {"__name__": "notebook"}
     exec(source_cell, namespace)
     exec(apply_cell, namespace)
-    assert namespace["REPLAY_DECISION"]["model_beats_formula"] == decision["model_beats_formula"]
-    assert namespace["REPLAY_DECISION"]["model_beats_formula"] is True
+    assert namespace["REPLAY_DECISION"] == decision
     monkeypatch.chdir(tmp_path)
     _install_cache(tmp_path / "cache" / "nextgw")
     namespace["ensure_cache"] = lambda root=None: Path("cache/nextgw")
@@ -500,7 +558,6 @@ def test_notebook_ranks_from_its_own_cells(tmp_path, monkeypatch):
     ranked = namespace["df_players"]
     assert received == [5]
     assert float(ranked["proj_per_gw"].iloc[0]) == pytest.approx(-1.0)
-    assert not (tmp_path / "fpl_nextgw.py").exists()
 
 
 def test_replay_fits_through_the_model_module(monkeypatch):

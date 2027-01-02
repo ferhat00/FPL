@@ -58,7 +58,7 @@ deactivate
 
 Version 3 and the notebook can rank players with a LightGBM model trained on points in the next gameweek. It uses only what was known before that deadline, including recent points. It does not use bookmaker odds, FPL's own expected points, or the old hand-set star multipliers.
 
-History is kept in `cache/nextgw` (not part of the repository) from the FPL API, [vaastav/Fantasy-Premier-League](https://github.com/vaastav/Fantasy-Premier-League) from 2022/23, and [olbauday/FPL-Core-Insights](https://github.com/olbauday/FPL-Core-Insights). Finished seasons stay on disk. This season's files are downloaded again when a gameweek has finished since the last build.
+History is kept in `cache/nextgw` (not part of the repository) from the FPL API, [vaastav/Fantasy-Premier-League](https://github.com/vaastav/Fantasy-Premier-League) from 2022/23, and [olbauday/FPL-Core-Insights](https://github.com/olbauday/FPL-Core-Insights). Finished seasons stay on disk. This season's player histories are downloaded again when a gameweek has finished since the last build. The coming fixture list is refreshed on every run, and is kept apart from the fixture file saved with those histories.
 
 ```bash
 python scripts/replay_nextgw.py --refresh

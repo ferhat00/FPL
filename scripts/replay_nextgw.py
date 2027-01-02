@@ -14,7 +14,6 @@ import json
 import os
 import sys
 from pathlib import Path
-from typing import Optional
 
 import numpy as np
 import pandas as pd
@@ -44,11 +43,9 @@ def _formula_predictions(panel: pd.DataFrame, weeks: list[int], cache: Path) -> 
     """One-week projection from the notebook's repaired formula, at each past deadline."""
     namespace = _notebook_namespace()
     bootstrap = json.loads((cache / "api" / "bootstrap.json").read_text())
-    element_types = bootstrap["element_types"]
     rows = []
     for moment in weeks:
         year, gameweek = divmod(int(moment), 100)
-        season = "2025-26" if year == 2025 else "2026-27"
         folder = "2025-2026" if year == 2025 else "2026-2027"
         # The GW file is the previous deadline: file g-1 is joined to gameweek g.
         snap_path = cache / "core" / folder / f"GW{gameweek - 1}.csv"
@@ -210,13 +207,10 @@ def main() -> None:
         raise SystemExit(2)
 
 
-def walk_forward(panel: pd.DataFrame, weeks: Optional[list[int]] = None) -> pd.DataFrame:
+def walk_forward(panel: pd.DataFrame, weeks: list[int]) -> pd.DataFrame:
     """Refit every three gameweeks on rows strictly before the block. No shuffle."""
     frame = panel[panel["n_hist"].notna() | panel["avail"].notna()].copy()
-    if weeks is None:
-        moments = sorted(moment for moment in frame["t"].unique() if int(moment) >= 202503 and int(moment) % 100 >= 3)
-    else:
-        moments = list(weeks)
+    moments = list(weeks)
     columns = ng.model_columns(frame)
     pieces = []
     for start in range(0, len(moments), 3):
