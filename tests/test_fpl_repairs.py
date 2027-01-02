@@ -209,6 +209,9 @@ def test_projects_weekly_points(monkeypatch):
             return weekly, np.full(len(matrix), 0.5)
         return weekly
 
+    import fpl_nextgw
+    # This test owns the repaired formula. The next-gameweek model is a separate path.
+    monkeypatch.setattr(fpl_nextgw, "model_is_default", lambda path=None: False)
     for module in (v2, v3):
         frame = _projection_frame(module)
         engineer = module.AdvancedFeatureEngineer(_bootstrap([_element(7, 100)]), pd.DataFrame(), {})
@@ -380,6 +383,8 @@ def test_saved_model_predicts_without_fallback(tmp_path, monkeypatch, capsys):
         "element_types": positions,
         "events": [{"finished": True}] * 18,
     }
+    import fpl_nextgw
+    monkeypatch.setattr(fpl_nextgw, "model_is_default", lambda path=None: False)
     for module in (v2, v3):
         model_dir = tmp_path / module.__name__
         model_dir.mkdir()

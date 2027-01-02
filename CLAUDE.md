@@ -41,7 +41,11 @@ This repository contains a Fantasy Premier League (FPL) squad optimizer that has
 /home/user/FPL/
 ├── fpl_optimizer.py              # v1: Basic optimizer (548 lines)
 ├── fpl_optimizer_v2.py            # v2: ML-enhanced (909 lines)
-├── fpl_optimizer_v3.py            # v3: Advanced ML + premium bias (1,114 lines)
+├── fpl_optimizer_v3.py            # v3: ranks with the next-gameweek model when the replay prefers it
+├── fpl_nextgw.py                  # next-gameweek LightGBM model and the live ranking
+├── fpl_nextgw_spreads.json        # past prediction error by player code, position and overall
+├── scripts/replay_nextgw.py       # walk-forward replay against the repaired formula
+├── scripts/rank_from_notebook.py  # rank from the notebook with the repository absent
 ├── fpl-lightgbm.ipynb             # Interactive Jupyter notebook (23 cells)
 │
 ├── fpl_real_data.parquet          # Cached FPL data (54KB)
@@ -73,7 +77,9 @@ This repository contains a Fantasy Premier League (FPL) squad optimizer that has
 |------|-------|---------|--------|
 | `fpl_optimizer.py` | 548 | Basic optimizer with simple projections | Stable |
 | `fpl_optimizer_v2.py` | 909 | ML-enhanced with feature engineering | Stable |
-| `fpl_optimizer_v3.py` | 1,114 | Advanced ML with premium player bias | **Current** |
+| `fpl_optimizer_v3.py` | — | Ranks with the next-gameweek model, or the ensemble if that model is unavailable | **Current** |
+| `fpl_nextgw.py` | — | Next-gameweek LightGBM model | **Current** |
+| `scripts/replay_nextgw.py` | — | Walk-forward replay | **Current** |
 | `fpl-lightgbm.ipynb` | 23 cells | Interactive transfer recommendations | Active |
 
 ---
@@ -128,6 +134,8 @@ proj_per_match = (
 ---
 
 ### Version 3: Advanced ML + Premium Bias (fpl_optimizer_v3.py) ⭐
+
+When `fpl_nextgw_replay.json` says the next-gameweek model beat the repaired formula, version 3 ranks with that model (`fpl_nextgw.py`) and does not apply the hand-set multipliers below. Otherwise it keeps the repaired ensemble path. The notebook does the same from code in its own cells, so it still runs on Kaggle without this repository. The risk setting subtracts a share of each player's past prediction error. Version 3's default share is 0. The saved replay still compares the 0.3 share. Those spreads are saved in `fpl_nextgw_spreads.json` by player code, which does not change between seasons, plus one spread per position and one overall. A player with fewer than two errors uses the position spread, then the overall spread. The model is the default only when it beats the repaired formula both with that penalty and without it.
 
 **Philosophy**: ML predictions enhanced with domain expertise and real-world player hierarchies.
 
@@ -330,7 +338,7 @@ python fpl_optimizer.py --horizon 6 --budget 100.0 --threads 8
 
 **Version 3 (Recommended)**:
 ```bash
-python fpl_optimizer_v3.py --horizon 6 --budget 100.0 --risk-factor 0.3 --threads 8
+python fpl_optimizer_v3.py --horizon 6 --budget 100.0 --risk-factor 0 --threads 8
 ```
 
 **Command-line Arguments**:
@@ -340,7 +348,7 @@ python fpl_optimizer_v3.py --horizon 6 --budget 100.0 --risk-factor 0.3 --thread
 | `--horizon` | int | 6 | Number of future gameweeks to project |
 | `--budget` | float | 100.0 | Initial squad budget in millions |
 | `--threads` | int | 8 | Parallel fetch threads for player summaries |
-| `--risk-factor` | float | 0.3 | Risk penalty weight (v2/v3 only) |
+| `--risk-factor` | float | 0 | Version 3 risk penalty. Version 2 stays at 0.3. |
 | `--no-summaries` | flag | False | Skip last-season data (faster but less accurate) |
 
 **Jupyter Notebook**:
@@ -771,7 +779,7 @@ python fpl_optimizer_v3.py --horizon 3 --no-summaries
 
 **Full Run** (production):
 ```bash
-python fpl_optimizer_v3.py --horizon 6 --budget 100.0 --risk-factor 0.3 --threads 8
+python fpl_optimizer_v3.py --horizon 6 --budget 100.0 --risk-factor 0 --threads 8
 ```
 
 **Check Output**:
@@ -885,6 +893,8 @@ prob += pulp.lpSum(transfers_out) <= max_transfers
 4. Update premium player list if needed
 5. Review new FPL rules (check official site)
 6. Run full optimization to retrain models
+7. In `fpl_nextgw.py`, set `CURRENT_SEASON` and add the finished season to `VAASTAV_SEASONS` and `CORE_SEASONS`
+8. Replay with `python scripts/replay_nextgw.py --refresh` before treating the new season's model as the default
 
 ### Task 7: Analyze Feature Importance
 
