@@ -679,7 +679,7 @@ def test_saved_spread_uses_player_then_position_then_overall():
     assert "1" not in saved["players"]
     assert "30" not in saved["players"]
     assert "1" not in saved["positions"]
-    # One earlier error of their own: the position spread, not the overall spread.
+    # No earlier error of their own: the position spread, not the overall spread.
     one_error = pd.DataFrame({
         "t": [1, 1, 1, 1, 2],
         "code": [1, 2, 8, 9, 3],
