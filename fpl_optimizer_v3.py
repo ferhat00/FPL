@@ -693,7 +693,7 @@ class RiskAwareOptimizer:
         if len(candidates) < 15:
             raise ValueError("Not enough viable candidates")
         
-        # Same penalty the replay uses: a share of the past prediction error.
+        # The same formula the replay uses.
         import fpl_nextgw
         candidates['risk_adjusted_score'] = fpl_nextgw.risk_adjusted(
             candidates['proj_horizon'],

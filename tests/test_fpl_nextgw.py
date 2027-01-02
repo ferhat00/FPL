@@ -622,14 +622,73 @@ def test_error_spread_uses_only_earlier_weeks():
     frame = pd.DataFrame({
         "t": [1, 2, 3],
         "element": [7, 7, 7],
+        "code": [70, 70, 70],
         "y": [1.0, 3.0, 100.0],
         "pred": [0.0, 0.0, 0.0],
         "pos": [4, 4, 4],
     })
-    spread = ng.error_spread(frame)
+    spread = replay_nextgw.error_spread(frame)
     assert pd.isna(spread.iloc[0])
     assert pd.isna(spread.iloc[1])
     assert float(spread.iloc[2]) == pytest.approx(float(np.std([1.0, 3.0], ddof=1)))
+
+
+def test_spread_follows_the_player_code_not_the_season_id():
+    # One season id, two players. Each keeps the spread of their own errors.
+    shared_id = pd.DataFrame({
+        "t": [1, 2, 3, 1, 2, 3],
+        "element": [411, 411, 411, 411, 411, 411],
+        "code": [100, 100, 100, 200, 200, 200],
+        "y": [0.0, 2.0, 0.0, 10.0, 14.0, 0.0],
+        "pred": [0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+        "pos": [4, 4, 4, 2, 2, 2],
+    })
+    spread = replay_nextgw.error_spread(shared_id)
+    own_forward = float(np.std([0.0, 2.0], ddof=1))
+    own_defender = float(np.std([10.0, 14.0], ddof=1))
+    assert own_forward != pytest.approx(own_defender)
+    assert float(spread.iloc[2]) == pytest.approx(own_forward)
+    assert float(spread.iloc[5]) == pytest.approx(own_defender)
+    # One player, two season ids. The later id still uses the earlier errors.
+    changed_id = pd.DataFrame({
+        "t": [1, 2, 3],
+        "element": [10, 10, 20],
+        "code": [7, 7, 7],
+        "y": [1.0, 3.0, 0.0],
+        "pred": [0.0, 0.0, 0.0],
+        "pos": [3, 3, 3],
+    })
+    kept = replay_nextgw.error_spread(changed_id)
+    assert float(kept.iloc[2]) == pytest.approx(float(np.std([1.0, 3.0], ddof=1)))
+
+
+def test_saved_spread_uses_player_then_position_then_overall():
+    frame = pd.DataFrame({
+        "t": [1, 2, 1, 2, 3],
+        "element": [1, 1, 2, 2, 3],
+        "code": [10, 10, 20, 20, 30],
+        "y": [0.0, 2.0, 8.0, 8.0, 5.0],
+        "pred": [0.0, 0.0, 0.0, 0.0, 0.0],
+        "pos": [4, 4, 4, 4, 1],
+    })
+    saved = replay_nextgw.latest_spreads(frame)
+    assert "10" in saved["players"]
+    assert "1" not in saved["players"]
+    assert "30" not in saved["players"]
+    assert "4" in saved["positions"]
+    # One earlier error of their own: the position spread, not the overall spread.
+    one_error = pd.DataFrame({
+        "t": [1, 1, 1, 1, 2],
+        "code": [1, 2, 8, 9, 3],
+        "element": [1, 2, 8, 9, 3],
+        "y": [0.0, 0.0, 10.0, 0.0, 9.0],
+        "pred": [0.0, 0.0, 0.0, 0.0, 0.0],
+        "pos": [4, 4, 1, 1, 4],
+    })
+    filled = replay_nextgw.error_spread(one_error)
+    overall = float(np.std([0.0, 0.0, 10.0, 0.0], ddof=1))
+    assert float(filled.iloc[4]) == pytest.approx(0.0)
+    assert float(filled.iloc[4]) != pytest.approx(overall)
 
 
 def test_risk_factor_prefers_the_lower_past_error():
@@ -665,14 +724,19 @@ def test_live_spread_scales_past_error_by_horizon(tmp_path, monkeypatch):
             return np.ones(len(frame))
 
     monkeypatch.setattr(ng, "fit_regressor", lambda *args, **kwargs: _One())
-    monkeypatch.setattr(ng, "load_weekly_spreads", lambda: {"fallback": 2.0, "players": {"10": 4.0}})
+    monkeypatch.setattr(ng, "load_weekly_spreads", lambda: {
+        "fallback": 9.0,
+        "positions": {"3": 2.0},
+        "players": {"1": 4.0},
+    })
     players = pd.DataFrame({
-        "player_id": [10, 11],
-        "code": [1, 2],
-        "pos": ["MID", "MID"],
-        "team_name": ["Burnley", "Burnley"],
-        "status": ["a", "a"],
+        "player_id": [10, 11, 12],
+        "code": [1, 2, 3],
+        "pos": ["MID", "MID", "GKP"],
+        "team_name": ["Burnley", "Burnley", "Burnley"],
+        "status": ["a", "a", "a"],
     })
     ranked = ng.project_current(players, horizon=4, root=tmp_path)
-    assert float(ranked.loc[ranked["player_id"] == 10, "proj_std"].iloc[0]) == pytest.approx(8.0)
-    assert float(ranked.loc[ranked["player_id"] == 11, "proj_std"].iloc[0]) == pytest.approx(4.0)
+    assert float(ranked.loc[ranked["code"] == 1, "proj_std"].iloc[0]) == pytest.approx(8.0)
+    assert float(ranked.loc[ranked["code"] == 2, "proj_std"].iloc[0]) == pytest.approx(4.0)
+    assert float(ranked.loc[ranked["code"] == 3, "proj_std"].iloc[0]) == pytest.approx(18.0)

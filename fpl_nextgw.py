@@ -116,60 +116,6 @@ def risk_adjusted(points, spread, risk_factor: float = DEFAULT_RISK):
     return np.asarray(points, dtype=float) * (1.0 - risk_factor) - np.asarray(spread, dtype=float) * risk_factor
 
 
-def _std_before(moment: pd.Series, residual: pd.Series, group: Optional[pd.Series] = None) -> pd.Series:
-    """Std of residual on strictly earlier gameweeks, for every row."""
-    table = pd.DataFrame({"t": pd.to_numeric(moment), "r": pd.to_numeric(residual)})
-    table["g"] = 0 if group is None else group.to_numpy()
-    stats = table.groupby(["g", "t"], sort=True)["r"].agg(
-        count="count",
-        total="sum",
-        sq=lambda series: float(np.square(series.dropna()).sum()),
-    )
-    stats = stats.groupby(level=0).cumsum().groupby(level=0).shift(1)
-    count = stats["count"]
-    variance = (stats["sq"] - stats["total"] ** 2 / count) / (count - 1)
-    std = np.sqrt(variance.where(count >= 2))
-    keys = list(zip(table["g"], table["t"]))
-    return pd.Series([std.get(key, np.nan) for key in keys], index=table.index)
-
-
-def error_spread(frame: pd.DataFrame) -> pd.Series:
-    """Spread of prediction error from earlier gameweeks only.
-
-    The current gameweek is left out, so a squad picked for that week cannot
-    see the error it is about to make. Two earlier errors use the player's own
-    spread; otherwise the position's, then everyone's.
-    """
-    work = frame.copy()
-    work["_r"] = pd.to_numeric(work["y"], errors="coerce") - pd.to_numeric(work["pred"], errors="coerce")
-    ordered = work.sort_values(["element", "t"], kind="mergesort")
-    player = ordered.groupby("element", sort=False)["_r"].transform(
-        lambda series: series.expanding(min_periods=2).std().shift(1)
-    )
-    overall = _std_before(work["t"], work["_r"])
-    if "pos" in work.columns:
-        position = _std_before(work["t"], work["_r"], work["pos"])
-        filled = player.reindex(work.index).fillna(position).fillna(overall)
-    else:
-        filled = player.reindex(work.index).fillna(overall)
-    return filled
-
-
-def latest_spreads(frame: pd.DataFrame) -> dict:
-    """One spread per player from every scored prediction error."""
-    residual = pd.to_numeric(frame["y"], errors="coerce") - pd.to_numeric(frame["pred"], errors="coerce")
-    work = frame.assign(_r=residual)
-    counted = work.groupby("element")["_r"].agg(count="count", spread="std")
-    known = counted[counted["count"] >= 2]["spread"].dropna()
-    fallback = float(residual.std(skipna=True)) if residual.notna().sum() >= 2 else 0.0
-    if not np.isfinite(fallback):
-        fallback = 0.0
-    return {
-        "fallback": fallback,
-        "players": {str(int(element)): float(value) for element, value in known.items()},
-    }
-
-
 def _beside_source(name: str) -> Path:
     """A file next to this module. The notebook runs the source with no file path."""
     here = globals().get("__file__")
@@ -717,6 +663,9 @@ def project_current(players: pd.DataFrame, horizon: int, root: Optional[Path] = 
     per_gameweek = horizon_sum(model, base, fixture_rows[:1])
     horizon_points = horizon_sum(model, base, fixture_rows)
     ranked = players.copy()
+    ranked["code"] = pd.to_numeric(work["code"], errors="coerce").to_numpy()
+    if "pos" in work.columns:
+        ranked["pos"] = work["pos"].to_numpy()
     weekly = _weekly_spread(ranked)
     if weekly is not None:
         ranked["proj_std"] = weekly * np.sqrt(horizon)
@@ -725,26 +674,30 @@ def project_current(players: pd.DataFrame, horizon: int, root: Optional[Path] = 
     return ranked
 
 
+def _position_number(values: pd.Series) -> pd.Series:
+    mapped = values.replace({"GKP": 1, "GK": 1, "DEF": 2, "MID": 3, "FWD": 4})
+    return pd.to_numeric(mapped, errors="coerce")
+
+
 def _weekly_spread(players: pd.DataFrame) -> Optional[np.ndarray]:
-    """Saved walk-forward error for each player, or the fallback when a player has fewer than two."""
+    """Saved error for this player code, then that position, then everyone."""
     saved = load_weekly_spreads()
-    if not saved or "players" not in saved:
-        return None
-    if "player_id" in players.columns:
-        ids = players["player_id"]
-    elif "id" in players.columns:
-        ids = players["id"]
-    else:
+    if not saved or "players" not in saved or "code" not in players.columns:
         return None
     lookup = saved["players"]
-    fallback = float(saved.get("fallback") or 0.0)
+    positions = saved.get("positions") or {}
+    overall = float(saved.get("fallback") or 0.0)
+    position = _position_number(players["pos"]) if "pos" in players.columns else pd.Series(np.nan, index=players.index)
     values = []
-    for raw in ids:
+    for code, pos in zip(players["code"], position):
+        found = None
         try:
-            found = lookup.get(str(int(raw)))
+            found = lookup.get(str(int(code)))
         except (TypeError, ValueError):
             found = None
-        values.append(fallback if found is None else float(found))
+        if found is None and pd.notna(pos):
+            found = positions.get(str(int(pos)))
+        values.append(overall if found is None else float(found))
     return np.asarray(values, dtype=float)
 
 
@@ -800,7 +753,7 @@ def replay_result_path() -> Path:
 
 
 def model_is_default(path: Optional[Path] = None) -> bool:
-    """True only after the project's replay scored the model above the repaired formula."""
+    """True only when the replay scored the model above the formula with and without the risk penalty."""
     file = path or replay_result_path()
     if not file.exists():
         return False

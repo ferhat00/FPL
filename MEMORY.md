@@ -129,6 +129,11 @@ Jun 24 by FIFA (same match) — pair-only dedup prevents the double-count.
 `live_results_provider: none` falls back to the Kaggle feed, so CI/offline runs are unaffected (tests mock
 HTTP). If FIFA changes the 2026 season id, update `fifa_season_id` in config.
 
+## 2027-01-02, Spreads follow the player code, and both scores are saved
+**What was decided:** A saved spread is keyed by the player code, which does not change between seasons, not by the season id. A player with fewer than two errors uses that position's spread, then everyone's, in the replay and in the live ranking. The replay saves the squad score with no penalty and at the 0.3 risk share. The model is the default only when it wins both. Two separate runs wrote the same result: 63.9 points a week for the model, 58.3 for the repaired formula and 54.1 for ep_next with no penalty, and 61.3, 56.7 and 53.0 at the 0.3 share. The model wins both, so it stays the default. The earlier 62.2 figure mixed different players who shared a season id and is not the score to keep.
+**Why:** The season id is given out again each season, so a spread saved by that id was mostly another player's errors. The notebook ranks with no penalty, so the saved file has to keep that score as well as the penalised one.
+**What was rejected:** Saving spreads by the season id; saving only the penalised score; using a different fallback live than in the replay.
+
 ## 2027-01-02, Risk uses the spread of past prediction errors
 **What was decided:** Version 3's risk setting subtracts a share of each player's past prediction error, the same share the replay uses when it picks a squad. The spread for a gameweek is the standard deviation of that player's earlier prediction errors, or the position's, then everyone's, when the player has fewer than two. The live ranking reads the spreads saved by the replay and scales them by the square root of the horizon. Two separate replays of the same 52 gameweeks wrote the same result: 62.2 points a week for the model, 57.5 for the repaired formula and 53.9 for ep_next, at the default risk share of 0.3. The model stays the default. Rank correlation and error did not move.
 **Why:** With every spread set to 0 the risk setting scaled every player alike and the summary printed a zero. The chosen fix was to use past prediction errors and replay the squads with that penalty.

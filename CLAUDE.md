@@ -43,6 +43,7 @@ This repository contains a Fantasy Premier League (FPL) squad optimizer that has
 ├── fpl_optimizer_v2.py            # v2: ML-enhanced (909 lines)
 ├── fpl_optimizer_v3.py            # v3: ranks with the next-gameweek model when the replay prefers it
 ├── fpl_nextgw.py                  # next-gameweek LightGBM model and the live ranking
+├── fpl_nextgw_spreads.json        # past prediction error by player code, position and overall
 ├── scripts/replay_nextgw.py       # walk-forward replay against the repaired formula
 ├── scripts/rank_from_notebook.py  # rank from the notebook with the repository absent
 ├── fpl-lightgbm.ipynb             # Interactive Jupyter notebook (23 cells)
@@ -134,7 +135,7 @@ proj_per_match = (
 
 ### Version 3: Advanced ML + Premium Bias (fpl_optimizer_v3.py) ⭐
 
-When `fpl_nextgw_replay.json` says the next-gameweek model beat the repaired formula, version 3 ranks with that model (`fpl_nextgw.py`) and does not apply the hand-set multipliers below. Otherwise it keeps the repaired ensemble path. The notebook does the same from code in its own cells, so it still runs on Kaggle without this repository. The risk setting subtracts a share of each player's past prediction error. Those spreads are saved in `fpl_nextgw_spreads.json` by the replay, and a player with fewer than two errors uses the overall spread.
+When `fpl_nextgw_replay.json` says the next-gameweek model beat the repaired formula, version 3 ranks with that model (`fpl_nextgw.py`) and does not apply the hand-set multipliers below. Otherwise it keeps the repaired ensemble path. The notebook does the same from code in its own cells, so it still runs on Kaggle without this repository. The risk setting subtracts a share of each player's past prediction error. Those spreads are saved in `fpl_nextgw_spreads.json` by player code, which does not change between seasons, plus one spread per position and one overall. A player with fewer than two errors uses the position spread, then the overall spread. The model is the default only when it beats the repaired formula both with that penalty and without it.
 
 **Philosophy**: ML predictions enhanced with domain expertise and real-world player hierarchies.
 
